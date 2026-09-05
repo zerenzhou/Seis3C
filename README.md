@@ -12,6 +12,33 @@ cross-dataset experiment drivers; statistical bootstrap utilities; and focused
 tests. Datasets, model weights, experiment outputs, logs, and manuscript files
 are intentionally excluded.
 
+## Method Overview
+
+![Seis3C architecture](docs/images/seis3c_architecture.png)
+
+Seis3C applies one shared frozen TSFM to all three synchronized components.
+The trainable adapter adds component-identity and observation-mask embeddings,
+fuses Z/N/E tokens at aligned time positions, and pools only observed
+components before classification.
+
+## Seismic Conditions
+
+![Three-component observations and evaluation conditions](docs/images/observation_conditions.png)
+
+The evaluation distinguishes clean records from horizontal coordinate
+rotations and explicit missing-component conditions. Missingness is represented
+by an observation mask rather than inferred from waveform amplitude.
+
+## Results Snapshot
+
+![Clean adaptation and cross-condition results](docs/images/robustness_results.png)
+
+PNW earthquake-versus-explosion results across event-group splits: panel (a)
+compares clean Seis3C adaptation with backbone-matched concatenation; panels
+(b)--(d) summarize horizontal-rotation behavior, missing-component performance,
+and the clean-versus-robust trade-off. Error bars and bands summarize variation
+or paired event-cluster uncertainty as indicated by the experiment protocol.
+
 ## Layout
 
 - `src/models/seis3c_adapter.py`: Seis3C adapter
