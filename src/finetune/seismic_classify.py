@@ -655,7 +655,12 @@ def evaluate_seismic_classifier_checkpoint(
         buffer_state = {}
     else:
         checkpoint_buffers = set(buffer_state)
-        if checkpoint_buffers != expected_buffers:
+        missing = expected_buffers - checkpoint_buffers
+        unexpected = checkpoint_buffers - expected_buffers
+        # Released adapter checkpoints omit buffers of the frozen backbone
+        # (``base.*``, e.g. rotary caches), which are rebuilt when the public
+        # pretrained backbone is loaded. Any other mismatch is an error.
+        if unexpected or any(not name.startswith('base.') for name in missing):
             raise ValueError(
                 'checkpoint buffer keys do not match the model: '
                 f'missing={sorted(expected_buffers - checkpoint_buffers)}, '

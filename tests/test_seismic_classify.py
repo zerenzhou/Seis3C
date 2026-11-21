@@ -360,5 +360,54 @@ class TrainingSmokeTests(unittest.TestCase):
                 )
 
 
+    def _released_checkpoint(self, model, directory, buffers):
+        checkpoint_path = Path(directory) / 'released.pt'
+        torch.save({
+            'trainable_state_dict': {
+                name: parameter.detach().clone()
+                for name, parameter in model.named_parameters()
+                if parameter.requires_grad
+            },
+            'buffer_state_dict': buffers,
+            'training_mode': 'clean',
+            'seed': 42,
+            'best_epoch': 1,
+            'best_val_macro_f1': 0.5,
+        }, checkpoint_path)
+        return checkpoint_path
+
+    def test_released_checkpoint_may_omit_frozen_backbone_buffers(self):
+        class WithBase(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.base = nn.Module()
+                self.base.register_buffer('rotary_cache', torch.ones(4))
+                self.head = nn.Linear(3 * 16, 2)
+
+            def forward(self, x):
+                return self.head(x.flatten(1))
+
+        model = WithBase()
+        loader = DataLoader(SignalDataset(8), batch_size=4, shuffle=False)
+        with TemporaryDirectory() as directory:
+            path = self._released_checkpoint(model, directory, {})
+            result = evaluate_seismic_classifier_checkpoint(
+                model, loader, checkpoint_path=path, device='cpu',
+                use_bf16=False, evaluate_robustness=False,
+            )
+            self.assertTrue(result['evaluation_only'])
+
+    def test_released_checkpoint_still_requires_head_buffers(self):
+        model = nn.Sequential(nn.BatchNorm1d(3))
+        loader = DataLoader(SignalDataset(8), batch_size=4, shuffle=False)
+        with TemporaryDirectory() as directory:
+            path = self._released_checkpoint(model, directory, {})
+            with self.assertRaisesRegex(ValueError, 'buffer keys do not match'):
+                evaluate_seismic_classifier_checkpoint(
+                    model, loader, checkpoint_path=path, device='cpu',
+                    use_bf16=False, evaluate_robustness=False,
+                )
+
+
 if __name__ == '__main__':
     unittest.main()

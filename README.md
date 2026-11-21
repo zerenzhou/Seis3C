@@ -1,59 +1,70 @@
 # Seis3C
 
-Seis3C is a mask-aware adapter for transferring frozen time-series foundation
-models to synchronized three-component seismic waveforms. It encodes the Z, N,
-and E components with one shared backbone, preserves aligned temporal tokens,
-and performs component-aware fusion with explicit observation masks.
+Code for the article *Token-level adaptation of frozen time-series foundation
+models to three-component seismic waveforms* (Zhou and Loo).
 
-This repository contains the standalone method code extracted from
-TSFM-SEIS-Library. It includes the paper's Sundial, Chronos-2, and Mantis-v2
-backbones; PNW and STEAD data protocols; clean, cross-condition, and
-cross-dataset experiment drivers; statistical bootstrap utilities; and focused
-tests. Datasets, model weights, experiment outputs, logs, and manuscript files
-are intentionally excluded.
+The study adapts frozen general-purpose time-series foundation models (TSFMs:
+Sundial, Chronos-2, Mantis-v2) to synchronized three-component (Z/N/E) seismic
+records by encoding each component with one shared frozen backbone and
+training a small adapter (fewer than one million parameters) on the resulting
+tokens. It compares three ways of combining the components at matched
+trainable capacity:
 
-## Method Overview
+- **pooled concatenation**: each component's tokens are averaged over time and
+  the three vectors are concatenated (`ThreeComponentMLPWrapper`);
+- **token-level concatenation**: the three projected tokens at each time
+  position are concatenated and passed through a residual MLP before temporal
+  pooling (`TokenConcatAdapter`);
+- **Seis3C**: the three tokens at each time position are fused by attention
+  with component-identity and observation-mask embeddings and pooled with
+  mask-aware gates (`Seis3CAdapter`).
+
+The main finding is that keeping per-component temporal tokens through a
+nonlinear head is the key design choice; explicit cross-component fusion adds
+little beyond token-level concatenation except for coarse-token backbones and
+held-out stations. See the article for details.
 
 ![Seis3C architecture](docs/images/seis3c_architecture.png)
 
-Seis3C applies one shared frozen TSFM to all three synchronized components.
-The trainable adapter adds component-identity and observation-mask embeddings,
-fuses Z/N/E tokens at aligned time positions, and pools only observed
-components before classification.
+## Contents
 
-## Seismic Conditions
+- `src/models/seis3c_adapter.py`: `Seis3CAdapter` and `TokenConcatAdapter`
+- `src/models/`: backbone wrappers (Sundial, Chronos-2, Mantis-v2), pooled
+  concatenation, ZH-Norm, native-multivariate and XResNet1D baselines
+- `src/data/pnw_lp.py`, `src/data/stead_lp.py`: PNW/PNWNoise and STEAD loaders
+  with event-grouped, station-held-out (`split_unit='station'`),
+  station-and-event-disjoint (`'station_event'`) and source-region-held-out
+  (`'source_block'`, 0.5° cells) splits
+- `src/data/seismic_views.py`: rotation, component masking, shared
+  three-component RMS normalization, and optional data-derived masking of
+  identically zero (naturally missing) channels
+- `src/finetune/seismic_classify.py`: clean and robust (rotation + channel-mask)
+  training and the 16-condition E2 evaluation
+- `scripts/run_e1_e2_seis3c.py`: clean adaptation (E1) and cross-condition
+  robustness (E2); `scripts/run_e3_cross_dataset.py`: PNW/STEAD transfer (E3)
+- `scripts/run_metadata_floor.py`: metadata-only classifiers (shortcut floor)
+- `scripts/analyze_*.py`, `scripts/build_revision_tables.py`: statistics,
+  stratified analyses, and generation of every manuscript table from results
+- `scripts/run_revision_queue*.sh`: the revision experiment queue
+- `splits/`: split-unit assignments for every PNW protocol and seed
+- `tests/`: unit and protocol tests (synthetic inputs, no downloads)
 
-![Three-component observations and evaluation conditions](docs/images/observation_conditions.png)
+The frozen-representation survey (E0) and the seismic reference-encoder probes
+(SeisLM, SeisCLIP, SeisMoLLM, SeisT) use additional model wrappers; their code
+is included as a snapshot of the research library in the companion data
+record.
 
-The evaluation distinguishes clean records from horizontal coordinate
-rotations and explicit missing-component conditions. Missingness is represented
-by an observation mask rather than inferred from waveform amplitude.
+## Companion data record
 
-## Results Snapshot
-
-![Clean adaptation and cross-condition results](docs/images/robustness_results.png)
-
-PNW earthquake-versus-explosion results across event-group splits: panel (a)
-compares clean Seis3C adaptation with backbone-matched concatenation; panels
-(b)--(d) summarize horizontal-rotation behavior, missing-component performance,
-and the clean-versus-robust trade-off. Error bars and bands summarize variation
-or paired event-cluster uncertainty as indicated by the experiment protocol.
-
-## Layout
-
-- `src/models/seis3c_adapter.py`: Seis3C adapter
-- `src/models/`: supported backbone wrappers and comparison models
-- `src/data/`: PNW/STEAD loaders, event-group splits, crops, and seismic views
-- `src/finetune/seismic_classify.py`: clean and robust training routines
-- `src/evaluation/seismic_bootstrap.py`: paired event-cluster inference
-- `scripts/run_e1_e2_seis3c.py`: single-dataset and cross-condition experiments
-- `scripts/run_e3_cross_dataset.py`: source-only PNW/STEAD transfer
-- `tests/`: unit and smoke-level protocol tests
+Trained adapter weights (trainable parameters only; frozen backbones are
+loaded from their public checkpoints), per-split test predictions (logits,
+labels, sample IDs and event-group keys for every evaluated condition),
+per-run result files, exact trace-level split membership, and the code
+snapshot are archived on Zenodo: **DOI: to be added on release**.
 
 ## Environment
 
-Python 3.11 is recommended. Install the PyTorch build appropriate for the local
-CUDA runtime first, then install the remaining dependencies:
+Python 3.11. Install the PyTorch build for the local CUDA runtime first, then:
 
 ```bash
 python3.11 -m venv .venv
@@ -62,60 +73,68 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-SeisBench stores PNW, PNWNoise, and STEAD under its configured cache, normally
-`~/.seisbench/datasets/`; no waveform data is stored in this repository.
+`requirements.lock.txt` pins the exact package versions used for the article
+(Python 3.11, PyTorch 2.11, SeisBench 0.11.7, Transformers 4.57.6,
+scikit-learn 1.8, single NVIDIA GB10 GPU). SeisBench downloads and caches PNW,
+PNWNoise and STEAD under `~/.seisbench/datasets/`; no waveform data is stored
+here.
 
-## Quick Check
-
-The tests use synthetic inputs and do not download backbone weights or seismic
-waveforms:
+## Quick check
 
 ```bash
 .venv/bin/python -m unittest discover -v
-```
-
-Run a small offline E2 smoke test after the backbone weights are cached:
-
-```bash
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-  .venv/bin/python scripts/run_e1_e2_seis3c.py \
-  --stage e2 --task event_type --methods seis3c_robust \
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/run_e1_e2_seis3c.py \
+  --stage e2 --task event_type --methods seis3c_robust token_concat_matched_robust \
   --seeds 42 --smoke --output-dir /tmp/seis3c-smoke
 ```
 
-## Experiments
+## Reproducing the experiments
 
-Single-dataset clean adaptation (E1):
-
-```bash
-.venv/bin/python scripts/run_e1_e2_seis3c.py \
-  --stage e1 --task event_type --backbone sundial
-```
-
-Cross-condition robustness (E2):
+All drivers default to split seeds 42, 123 and 2024 and write to `results/`;
+use `--help` for options.
 
 ```bash
-.venv/bin/python scripts/run_e1_e2_seis3c.py \
-  --stage e2 --task event_type --backbone sundial
+# E1 clean adaptation (earthquake/explosion; also --task polarity / classification)
+.venv/bin/python scripts/run_e1_e2_seis3c.py --stage e1 --task event_type --backbone sundial \
+  --methods concat_matched token_concat_matched seis3c
+# E2 cross-condition robustness
+.venv/bin/python scripts/run_e1_e2_seis3c.py --stage e2 --task event_type --backbone sundial \
+  --methods concat_matched_robust token_concat_matched_robust seis3c_robust
+# Additional training seeds per split (split, windows and test set unchanged)
+.venv/bin/python scripts/run_e1_e2_seis3c.py --stage e2 --backbone sundial \
+  --methods seis3c_robust --train-seeds 1001 1002 --output-dir results/train-seeds
+# Held-out stations / source regions
+.venv/bin/python scripts/run_e1_e2_seis3c.py --stage e1 --backbone sundial \
+  --methods concat_matched token_concat_matched seis3c --split-unit source_block \
+  --output-dir results/source-block
+# Re-score stored checkpoints with data-derived masks for zero-filled channels
+.venv/bin/python scripts/run_e1_e2_seis3c.py --stage e2 --backbone sundial \
+  --methods seis3c_robust --eval-only-checkpoint-root results/SEIS-E2/pnw/event_type/mvp \
+  --infer-natural-mask --output-dir results/natural-mask
+# E3 source-only transfer
+.venv/bin/python scripts/run_e3_cross_dataset.py --source stead --target pnw --backbone sundial
+# Metadata-only floor
+.venv/bin/python scripts/run_metadata_floor.py --split-unit source_block
 ```
 
-Source-only cross-dataset transfer (E3):
+`scripts/run_revision_queue.sh` and `scripts/run_revision_queue_extra.sh` run
+the complete set of revision experiments. With the result files of the data
+record unpacked into `results/`, `scripts/analyze_revision_statistics.py`,
+`scripts/analyze_revision_strata.py` and `scripts/build_revision_tables.py`
+regenerate the statistics and manuscript tables.
 
-```bash
-.venv/bin/python scripts/run_e3_cross_dataset.py \
-  --source stead --target pnw --backbone sundial
-```
+## Input contract
 
-All formal drivers default to split seeds 42, 123, and 2024 and write outputs
-under `results/`. Use `--help` to inspect dataset budgets, methods, conditions,
-and model repository overrides.
+`Seis3CAdapter` accepts `x` of shape `(batch, 3, time)` in Z/N/E order and an
+optional boolean `component_mask` of shape `(batch, 3)`; every sample must have
+at least one observed component. By default, missingness is conveyed only
+through the mask. In PNW, about 27% of event traces are vertical-only records
+with zero-filled horizontals; in the article's main experiments these are
+presented as observed. `--infer-natural-mask` (or
+`src.data.seismic_views.set_infer_natural_mask(True)`) marks identically zero
+components as unobserved and excludes them from the RMS scale.
 
-## Input Contract
+## License
 
-`Seis3CAdapter` accepts `x` with shape `(batch, 3, time)` in Z/N/E order and an
-optional boolean `component_mask` with shape `(batch, 3)`. Every sample must
-contain at least one observed component. Missingness must be represented by the
-mask; zero amplitude is not treated as an implicit missing-channel indicator.
-
-The source project does not currently declare a software license. Add an
-approved license before distributing the repository publicly.
+MIT; see `LICENSE`. Please cite the article and the archived software release
+(`CITATION.cff`).

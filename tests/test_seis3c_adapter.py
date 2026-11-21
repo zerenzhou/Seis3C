@@ -164,6 +164,28 @@ class Seis3CAdapterTests(unittest.TestCase):
                 dict(ablated.named_parameters())[name],
             )
 
+    def test_observation_mask_ablation_preserves_initialization_for_paper_seeds(self):
+        for seed in (42, 123, 2024):
+            with self.subTest(seed=seed):
+                models = []
+                rng_states = []
+                for enabled in (True, False):
+                    torch.manual_seed(seed)
+                    models.append(Seis3CAdapter(
+                        FakeTokenWrapper(), num_classes=2, adapter_dim=8,
+                        num_heads=2, use_mask_awareness=enabled,
+                    ))
+                    rng_states.append(torch.get_rng_state())
+                full, ablated = models
+                for name, parameter in full.named_parameters():
+                    torch.testing.assert_close(
+                        parameter, dict(ablated.named_parameters())[name], rtol=0, atol=0,
+                    )
+                self.assertTrue(torch.equal(*rng_states))
+                self.assertFalse(ablated.mask_embedding.weight.requires_grad)
+                self.assertEqual(full.num_params(trainable_only=True)
+                                 - ablated.num_params(trainable_only=True), 16)
+
     def test_rejects_all_missing_sample(self):
         mask = torch.tensor([[False, False, False], [True, True, True]])
         with self.assertRaisesRegex(ValueError, 'at least one observed'):

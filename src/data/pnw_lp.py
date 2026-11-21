@@ -20,6 +20,17 @@ Splits (per plan: event-level, no leakage):
     - PNW (eq+blast): grouped by event_id
     - PNWNoise:       grouped by station and UTC time block (no event_id available)
     - Deterministic 70/15/15 train/val/test assignment by group key
+    - Optional ``split_unit='station'``: PNW and PNWNoise are both split by
+      network.station, so held-out sets contain only unseen stations (the same
+      event may still be recorded at training stations).
+    - Optional ``split_unit='station_event'``: as 'station', and val/test
+      traces whose event also has a trace in an earlier split (train, then
+      val) are dropped, so held-out sets are disjoint in station and event.
+    - Optional ``split_unit='source_block'``: PNW events are split by a
+      0.5 x 0.5 degree source-location cell, so held-out sets contain only
+      source regions (e.g. quarries) unseen in training. Noise, which has no
+      source, falls back to the station split.
+    ``group_key`` (used for bootstrap resampling) remains the event key.
 
 Output:
     {'signal': torch.Tensor (3, window_samples),    # ZNE three-component
@@ -76,6 +87,51 @@ def _event_level_split(
     return assign_group_splits(metadata, group_col, ratios, seed).rename('_split')
 
 
+VALID_SPLIT_UNITS = ('event', 'station', 'station_event', 'source_block')
+SOURCE_BLOCK_DEGREES = 0.5
+
+
+def _source_block_keys(metadata, degrees: float = SOURCE_BLOCK_DEGREES):
+    import pandas as pd
+
+    if len(metadata) == 0:
+        return pd.Series([], index=metadata.index, dtype=object)
+    lat = np.floor(metadata['source_latitude_deg'].astype(float) / degrees).astype(int)
+    lon = np.floor(metadata['source_longitude_deg'].astype(float) / degrees).astype(int)
+    return 'block:' + lat.astype(str) + '_' + lon.astype(str)
+
+
+def _station_keys(metadata):
+    import pandas as pd
+
+    if len(metadata) == 0:
+        return pd.Series([], index=metadata.index, dtype=object)
+    stations = (
+        metadata.loc[:, ['station_network_code', 'station_code']]
+        .fillna('unknown')
+        .astype(str)
+        .agg('.'.join, axis=1)
+    )
+    return 'station:' + stations
+
+
+def _drop_cross_split_events(metadata):
+    """Drop val/test traces whose event already appears in an earlier split.
+
+    Splits are prioritized train > val > test: the training set is kept
+    intact, val loses events seen in train, and test loses events seen in
+    train or val. Returns the filtered frame and the number of rows dropped.
+    """
+    events = metadata['event_id'].astype(str)
+    train_events = set(events[metadata['split'] == 'train'])
+    val_events = set(events[metadata['split'] == 'val'])
+    drop = (
+        ((metadata['split'] == 'val') & events.isin(train_events))
+        | ((metadata['split'] == 'test') & (events.isin(train_events) | events.isin(val_events)))
+    )
+    return metadata.loc[~drop].copy(), int(drop.sum())
+
+
 class PNWLPDataset(Dataset):
     """PNW (+PNWNoise) loader for LP-01 / LP-02 tasks.
 
@@ -91,6 +147,9 @@ class PNWLPDataset(Dataset):
                         random-onset mode, noise receives a uniform random crop.
         onset_fraction_range: allowed P position for random-onset event crops.
         noise_time_block: pandas offset used with station ID to group noise.
+        split_unit:     'event' (default, historical), 'station' (held-out
+                        stations), 'station_event' (held-out stations and
+                        events), or 'source_block' (held-out source cells).
         component_order:'ZNE' (plan default) or 'ENZ' (native).
         balance:        if True, undersample to the minimum class size per split.
         normalize:      'zscore' (historical E0), 'shared_rms' (clean E1--E3),
@@ -112,6 +171,7 @@ class PNWLPDataset(Dataset):
         component_order: str = 'ZNE',
         balance: bool = True,
         normalize: Optional[str] = 'zscore',
+        split_unit: str = 'event',
     ):
         if task not in TASK_LABELS:
             raise ValueError(f"task must be in {list(TASK_LABELS)}, got {task!r}")
@@ -123,6 +183,10 @@ class PNWLPDataset(Dataset):
             raise ValueError(f"window_anchor must be in {VALID_CROP_MODES}, got {window_anchor}")
         if component_order not in ('ZNE', 'ENZ'):
             raise ValueError(f"component_order must be ZNE/ENZ, got {component_order}")
+        if split_unit not in VALID_SPLIT_UNITS:
+            raise ValueError(
+                f"split_unit must be one of {VALID_SPLIT_UNITS}, got {split_unit!r}"
+            )
         if normalize not in VALID_NORMALIZATIONS:
             raise ValueError(
                 f"normalize must be one of {VALID_NORMALIZATIONS}, got {normalize!r}"
@@ -140,7 +204,9 @@ class PNWLPDataset(Dataset):
         self.component_order = component_order
         self.balance = bool(balance)
         self.normalize = normalize
+        self.split_unit = split_unit
         self._crop_epoch = 0
+        self._cross_split_event_traces_dropped = 0
         self._onset_excluded_traces = 0
 
         # Load SeisBench datasets (cache hit)
@@ -222,16 +288,37 @@ class PNWLPDataset(Dataset):
             noise_meta = noise_meta.iloc[0:0]
 
         # Split each source independently (so train ratios are honored within each)
-        pnw_meta['split'] = _event_level_split(
-            pnw_meta, 'group_key', self.split_ratios, self.seed,
-        ).values
-        noise_meta['split'] = _event_level_split(
-            noise_meta, 'group_key', self.split_ratios, self.seed + 1,
-        ).values
+        if self.split_unit == 'event':
+            pnw_meta['split'] = _event_level_split(
+                pnw_meta, 'group_key', self.split_ratios, self.seed,
+            ).values
+            noise_meta['split'] = _event_level_split(
+                noise_meta, 'group_key', self.split_ratios, self.seed + 1,
+            ).values
+        else:
+            pnw_meta['split_key'] = (
+                _source_block_keys(pnw_meta)
+                if self.split_unit == 'source_block'
+                else _station_keys(pnw_meta)
+            )
+            noise_meta['split_key'] = _station_keys(noise_meta)
+            pnw_meta['split'] = _event_level_split(
+                pnw_meta, 'split_key', self.split_ratios, self.seed,
+            ).values
+            noise_meta['split'] = _event_level_split(
+                noise_meta, 'split_key', self.split_ratios, self.seed + 1,
+            ).values
+            if self.split_unit == 'station_event':
+                pnw_meta, dropped = _drop_cross_split_events(pnw_meta)
+                self._cross_split_event_traces_dropped = int(dropped)
 
         # Concatenate
         cols = ['source', 'sb_idx', 'source_type', 'group_key', 'split']
         return pd.concat([pnw_meta[cols], noise_meta[cols]], ignore_index=True)
+
+    @property
+    def cross_split_event_traces_dropped(self) -> int:
+        return int(self._cross_split_event_traces_dropped)
 
     def _task_keep_types(self):
         return set(TASK_LABELS[self.task].keys())

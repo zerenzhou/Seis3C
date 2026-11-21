@@ -195,3 +195,116 @@ class Seis3CAdapter(nn.Module):
         if trainable_only:
             return sum(parameter.numel() for parameter in self.parameters() if parameter.requires_grad)
         return sum(parameter.numel() for parameter in self.parameters())
+
+
+class TokenConcatAdapter(nn.Module):
+    """Token-level concatenation control for Seis3C (no cross-component structure).
+
+    Uses exactly the Seis3C readout: each of Z/N/E is passed through the same
+    frozen backbone ``_preprocess`` + ``extract_tokens`` and the same shared
+    linear projection to ``adapter_dim``. The three projected tokens at each
+    time position are then concatenated, passed through a residual MLP,
+    mean-pooled over time, and classified. There is no component attention,
+    component-identity embedding, observation-mask embedding, or gated
+    component pooling. Missing components arrive zero-filled, as for the
+    global concatenation baselines. The MLP width is solved so the trainable
+    parameter count matches ``target_trainable_params``.
+    """
+
+    model_name = 'token_concat_matched'
+    supports_component_mask = False
+
+    def __init__(
+        self,
+        base_wrapper: nn.Module,
+        num_classes: int,
+        *,
+        target_trainable_params: int,
+        adapter_dim: int = 256,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        for name in ('extract_tokens', '_preprocess', 'feature_dim'):
+            if not hasattr(base_wrapper, name):
+                raise TypeError(f'base_wrapper must expose {name}')
+        if int(num_classes) <= 0:
+            raise ValueError(f'num_classes must be positive, got {num_classes}')
+        if int(adapter_dim) <= 0:
+            raise ValueError(f'adapter_dim must be positive, got {adapter_dim}')
+        if not 0 <= float(dropout) < 1:
+            raise ValueError(f'dropout must be in [0, 1), got {dropout}')
+
+        self.base = base_wrapper
+        self.num_classes = int(num_classes)
+        self.adapter_dim = int(adapter_dim)
+        for parameter in self.base.parameters():
+            parameter.requires_grad = False
+        self.base.eval()
+
+        base_dim = int(base_wrapper.feature_dim)
+        concat_dim = 3 * self.adapter_dim
+        self.feature_dim = concat_dim
+        # Width-independent parameters: shared projection, input/output
+        # LayerNorms, second-linear bias, and the classifier.
+        fixed_params = (
+            base_dim * self.adapter_dim + self.adapter_dim
+            + 2 * concat_dim
+            + concat_dim
+            + 2 * concat_dim
+            + concat_dim * self.num_classes + self.num_classes
+        )
+        params_per_hidden_unit = 2 * concat_dim + 1
+        hidden_dim = round(
+            (int(target_trainable_params) - fixed_params) / params_per_hidden_unit
+        )
+        if hidden_dim <= 0:
+            raise ValueError(
+                'target_trainable_params is too small for the token-concat head: '
+                f'{target_trainable_params}'
+            )
+        self.target_trainable_params = int(target_trainable_params)
+        self.adapter_hidden_dim = int(hidden_dim)
+
+        self.feature_projection = nn.Linear(base_dim, self.adapter_dim)
+        self.input_norm = nn.LayerNorm(concat_dim)
+        self.adapter = nn.Sequential(
+            nn.Linear(concat_dim, self.adapter_hidden_dim),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Linear(self.adapter_hidden_dim, concat_dim),
+            nn.Dropout(float(dropout)),
+        )
+        self.output_norm = nn.LayerNorm(concat_dim)
+        self.classifier = nn.Linear(concat_dim, self.num_classes)
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        self.base.eval()
+        return self
+
+    def extract_features(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() != 3 or x.shape[1] != 3:
+            raise ValueError(f'TokenConcatAdapter expects (B, 3, T), got {tuple(x.shape)}')
+        batch_size, _, trace_length = x.shape
+        component_batch = x.reshape(batch_size * 3, 1, trace_length)
+        with torch.no_grad():
+            tokens = self.base.extract_tokens(self.base._preprocess(component_batch))
+        if tokens.dim() != 3 or tokens.shape[0] != batch_size * 3:
+            raise RuntimeError(
+                'extract_tokens must return (B*3, token_length, feature_dim); '
+                f'got {tuple(tokens.shape)}'
+            )
+        token_length = tokens.shape[1]
+        tokens = tokens.reshape(batch_size, 3, token_length, -1).permute(0, 2, 1, 3)
+        tokens = self.feature_projection(tokens)
+        tokens = tokens.reshape(batch_size, token_length, 3 * self.adapter_dim)
+        tokens = tokens + self.adapter(self.input_norm(tokens))
+        return self.output_norm(tokens.mean(dim=1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.classifier(self.extract_features(x))
+
+    def num_params(self, trainable_only: bool = False) -> int:
+        if trainable_only:
+            return sum(p.numel() for p in self.parameters() if p.requires_grad)
+        return sum(p.numel() for p in self.parameters())

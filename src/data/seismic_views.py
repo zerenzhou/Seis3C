@@ -16,6 +16,37 @@ MISSING_COMPONENT_PATTERNS: Mapping[str, tuple[bool, bool, bool]] = {
 }
 
 
+# Revision option: treat components that are identically zero in the raw
+# record (naturally missing channels, e.g. vertical-only EH stations in PNW)
+# as unobserved. Historical runs used False: every component was marked
+# observed in the clean view and shared RMS divided by three components.
+_INFER_NATURAL_MASK = False
+
+
+def set_infer_natural_mask(enabled: bool) -> None:
+    """Globally enable or disable data-derived masking of all-zero channels."""
+    global _INFER_NATURAL_MASK
+    _INFER_NATURAL_MASK = bool(enabled)
+
+
+def infer_natural_mask_enabled() -> bool:
+    return _INFER_NATURAL_MASK
+
+
+def natural_observation_mask(x: torch.Tensor) -> torch.Tensor:
+    """Return ``(B, 3)`` True where a raw component has any nonzero sample."""
+    _validate_waveforms(x)
+    return x.abs().amax(dim=-1) > 0
+
+
+def _combine_with_natural_mask(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    combined = mask & natural_observation_mask(x)
+    # A record with no observed component after combination (e.g. drop_z on a
+    # vertical-only record) keeps the requested mask; its input is all zeros.
+    empty = ~combined.any(dim=1, keepdim=True)
+    return torch.where(empty, mask, combined)
+
+
 def _validate_waveforms(x: torch.Tensor) -> None:
     if x.dim() != 3 or x.shape[1] != 3:
         raise ValueError(f'waveforms must have shape (B, 3, T), got {tuple(x.shape)}')
@@ -99,6 +130,8 @@ def prepare_seismic_view(
     and the final scale is computed only from components visible to the model.
     """
     mask = validate_component_mask(x, component_mask)
+    if _INFER_NATURAL_MASK:
+        mask = _combine_with_natural_mask(x, mask)
     centered = x - x.mean(dim=-1, keepdim=True)
     if angles_radians is not None:
         centered = horizontal_rotate(centered, angles_radians)

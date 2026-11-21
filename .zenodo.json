@@ -1,0 +1,11 @@
+{
+  "title": "Seis3C: token-level adaptation of frozen time-series foundation models to three-component seismic waveforms (code)",
+  "upload_type": "software",
+  "description": "Code for adapting frozen general-purpose time-series foundation models (Sundial, Chronos-2, Mantis-v2) to three-component seismic waveforms: the Seis3C adapter, pooled and token-level concatenation controls, PNW and STEAD data protocols (event-grouped, station-held-out and source-region-held-out splits), clean, cross-condition and cross-corpus experiment drivers, revision analyses, and tests. Trained adapters, per-split predictions, split membership files and results are archived in a companion Zenodo data record.",
+  "creators": [
+    {"name": "Zhou, Zeren", "affiliation": "Universiti Malaya"},
+    {"name": "Loo, Chu Kiong", "affiliation": "Universiti Malaya"}
+  ],
+  "license": "MIT",
+  "keywords": ["seismology", "time-series foundation models", "three-component waveforms", "earthquake-explosion discrimination", "P-wave polarity", "PNW", "STEAD"]
+}

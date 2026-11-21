@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the article and this software release."
+title: "Seis3C: token-level adaptation of frozen time-series foundation models to three-component seismic waveforms"
+type: software
+version: "1.0.0"
+license: MIT
+repository-code: "https://github.com/zerenzhou/Seis3C"
+authors:
+  - family-names: Zhou
+    given-names: Zeren
+    affiliation: "Faculty of Computer Science and Information Technology, Universiti Malaya"
+  - family-names: Loo
+    given-names: Chu Kiong
+    affiliation: "Faculty of Computer Science and Information Technology, Universiti Malaya"
+keywords:
+  - seismology
+  - time-series foundation models
+  - three-component waveforms
+  - earthquake-explosion discrimination
+  - P-wave polarity

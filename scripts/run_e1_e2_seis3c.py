@@ -12,6 +12,7 @@ import argparse
 import csv
 import gc
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -39,13 +40,14 @@ from src.models.seismic_baselines import (  # noqa: E402
     ZHNormTSFMWrapper,
     ZOnlyTSFMWrapper,
 )
-from src.models.seis3c_adapter import Seis3CAdapter  # noqa: E402
+from src.models.seis3c_adapter import Seis3CAdapter, TokenConcatAdapter  # noqa: E402
 from src.models.sundial_wrapper import SundialWrapper  # noqa: E402
 from src.models.three_component_adapter import (  # noqa: E402
     ThreeComponentMLPWrapper,
     ThreeComponentTSFMWrapper,
 )
 from src.models.xresnet1d_floor import xresnet1d101  # noqa: E402
+from src.data.seismic_views import set_infer_natural_mask  # noqa: E402
 from src.utils.seed import set_seed  # noqa: E402
 
 
@@ -65,6 +67,16 @@ METHODS = {
     },
     'concat_matched_robust': {
         'architecture': 'concat_matched',
+        'training_mode': 'robust',
+        'lambda_js': None,
+    },
+    'token_concat_matched': {
+        'architecture': 'token_concat_matched',
+        'training_mode': 'clean',
+        'lambda_js': 0.0,
+    },
+    'token_concat_matched_robust': {
+        'architecture': 'token_concat_matched',
         'training_mode': 'robust',
         'lambda_js': None,
     },
@@ -182,6 +194,7 @@ def _build_datasets(args, seed: int):
         'seed': int(seed),
         'window_anchor': window_anchor,
         'normalize': None,
+        'split_unit': args.split_unit,
     }
     train = PNWLPDataset(
         split='train',
@@ -272,6 +285,14 @@ def _build_model(args, method: str, num_classes: int):
             target_trainable_params=seis3c_trainable_params(),
             dropout=args.dropout,
         )
+    if architecture == 'token_concat_matched':
+        return TokenConcatAdapter(
+            base,
+            num_classes=num_classes,
+            target_trainable_params=seis3c_trainable_params(),
+            adapter_dim=args.adapter_dim,
+            dropout=args.dropout,
+        )
     if architecture == 'concat':
         return ThreeComponentTSFMWrapper(base, num_classes=num_classes)
     if architecture == 'z_only':
@@ -289,9 +310,27 @@ def _build_model(args, method: str, num_classes: int):
     )
 
 
-def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
-    result_path = output_root / 'per_split' / f'{method}__seed{seed}.json'
-    prediction_dir = output_root / 'predictions' / f'{method}__seed{seed}'
+def _run_key(method: str, seed: int, train_seed: int) -> str:
+    """Historical runs used one seed for split and training: keep their names."""
+    if int(train_seed) == int(seed):
+        return f'{method}__seed{seed}'
+    return f'{method}__seed{seed}__init{train_seed}'
+
+
+def _run_one(
+    args,
+    method: str,
+    seed: int,
+    output_root: Path,
+    train_seed: int | None = None,
+) -> dict | None:
+    # ``seed`` fixes the event-group split, subsampling, and crop RNG so every
+    # training run on a split sees identical test windows. ``train_seed``
+    # controls adapter initialization, batch order, and augmentation sampling.
+    train_seed = int(seed if train_seed is None else train_seed)
+    run_key = _run_key(method, seed, train_seed)
+    result_path = output_root / 'per_split' / f'{run_key}.json'
+    prediction_dir = output_root / 'predictions' / run_key
     expected_predictions = [prediction_dir / 'clean.npz']
     if args.stage == 'e2':
         expected_predictions.extend(
@@ -309,15 +348,15 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
     if result_path.exists() and not args.overwrite:
         print(f'[rerun] result exists but prediction artifacts are incomplete: {result_path}')
 
-    set_seed(seed)
     train_dataset, val_dataset, test_dataset, window_anchor = _build_datasets(args, seed)
+    set_seed(train_seed)
     pin_memory = str(args.device).startswith('cuda')
     train_loader = _make_loader(
         train_dataset,
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
-        seed=seed,
+        seed=train_seed,
         pin_memory=pin_memory,
     )
     val_loader = _make_loader(
@@ -343,12 +382,12 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
         args.lambda_js if method_config['lambda_js'] is None else method_config['lambda_js']
     )
     model = _build_model(args, method, num_classes=len(CLASS_NAMES[args.task]))
-    checkpoint_path = output_root / 'checkpoints' / f'{method}__seed{seed}.pt'
+    checkpoint_path = output_root / 'checkpoints' / f'{run_key}.pt'
     source_result = None
     if args.eval_only_checkpoint_root is not None:
         source_root = Path(args.eval_only_checkpoint_root)
-        checkpoint_path = source_root / 'checkpoints' / f'{method}__seed{seed}.pt'
-        source_result_path = source_root / 'per_split' / f'{method}__seed{seed}.json'
+        checkpoint_path = source_root / 'checkpoints' / f'{run_key}.pt'
+        source_result_path = source_root / 'per_split' / f'{run_key}.json'
         if not checkpoint_path.exists() or not source_result_path.exists():
             raise FileNotFoundError(
                 'eval-only requires both source artifacts: '
@@ -359,14 +398,15 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
             'xresnet1d101' if architecture == 'xresnet' else args.backbone
         )
         expected_source = {
-            'stage': 'e1',
             'method': method,
             'backbone': expected_backbone,
             'task': args.task,
-            'seed': int(seed),
+            'seed': int(train_seed),
             'window_anchor': window_anchor,
             'normalization': 'shared_3c_rms_after_view_transform',
         }
+        if source_result.get('stage') not in ('e1', 'e2'):
+            raise ValueError(f"unexpected source stage: {source_result.get('stage')}")
         mismatches = {
             key: (source_result.get(key), expected)
             for key, expected in expected_source.items()
@@ -379,7 +419,8 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
 
     print(
         f"[{'eval' if source_result is not None else 'run'}] "
-        f'stage={args.stage} method={method} seed={seed} task={args.task} '
+        f'stage={args.stage} method={method} seed={seed} train_seed={train_seed} '
+        f'split_unit={args.split_unit} task={args.task} '
         f'train/val/test={len(train_dataset)}/{len(val_dataset)}/{len(test_dataset)}'
     )
     use_bf16 = (
@@ -396,9 +437,10 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
             evaluate_robustness=args.stage == 'e2',
             prediction_dir=prediction_dir,
         )
-        if int(result['seed']) != int(seed):
+        if int(result['seed']) != int(train_seed):
             raise ValueError(
-                f'checkpoint seed {result["seed"]} does not match requested seed {seed}'
+                f'checkpoint seed {result["seed"]} does not match requested '
+                f'training seed {train_seed}'
             )
         result.update({
             'lambda_js': float(source_result['lambda_js']),
@@ -428,7 +470,7 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
             warmup_steps=args.warmup_steps,
             grad_clip=args.grad_clip,
             use_bf16=use_bf16,
-            seed=seed,
+            seed=train_seed,
             evaluate_robustness=args.stage == 'e2',
             checkpoint_path=checkpoint_path,
             prediction_dir=prediction_dir,
@@ -440,8 +482,20 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
         'backbone': 'xresnet1d101' if architecture == 'xresnet' else args.backbone,
         'task': args.task,
         'class_names': list(CLASS_NAMES[args.task]),
+        'split_seed': int(seed),
+        'train_seed': int(train_seed),
+        'split_unit': args.split_unit,
+        'cross_split_event_traces_dropped': int(
+            getattr(
+                getattr(test_dataset, 'dataset', test_dataset),
+                'cross_split_event_traces_dropped',
+                0,
+            )
+        ),
         'window_anchor': window_anchor,
         'normalization': 'shared_3c_rms_after_view_transform',
+        'infer_natural_mask': bool(args.infer_natural_mask),
+        'source_stage': source_result.get('stage') if source_result is not None else None,
         'balance_train': bool(args.balance_train),
         'n_train': len(train_dataset),
         'n_val': len(val_dataset),
@@ -469,7 +523,7 @@ def _run_one(args, method: str, seed: int, output_root: Path) -> dict | None:
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(
-        f"[done] {method} seed={seed} clean_f1={result['test_clean']['macro_f1']:.4f} "
+        f"[done] {run_key} clean_f1={result['test_clean']['macro_f1']:.4f} "
         f'-> {result_path}'
     )
     del model
@@ -489,6 +543,20 @@ def _parse_args():
     )
     parser.add_argument('--methods', nargs='+', choices=tuple(METHODS), default=None)
     parser.add_argument('--seeds', nargs='+', type=int, default=[42, 123, 2024])
+    parser.add_argument(
+        '--train-seeds',
+        nargs='+',
+        type=int,
+        default=None,
+        help='training seeds per split; default reuses the split seed (historical)',
+    )
+    parser.add_argument(
+        '--split-unit',
+        choices=('event', 'station', 'station_event', 'source_block'),
+        default='event',
+        help="'station' holds out stations; 'station_event' also drops "
+        'cross-split events from val/test',
+    )
     parser.add_argument('--device', default=None)
     parser.add_argument(
         '--backbone',
@@ -542,6 +610,11 @@ def _parse_args():
         default=None,
         help='reuse E1 checkpoints/results from this root and only run evaluation',
     )
+    parser.add_argument(
+        '--infer-natural-mask',
+        action='store_true',
+        help='mark identically-zero raw components as unobserved (mask and RMS)',
+    )
     parser.add_argument('--overwrite', action='store_true')
     parser.add_argument(
         '--smoke',
@@ -551,12 +624,22 @@ def _parse_args():
     return parser.parse_args()
 
 
+def _parse_run_key(stem: str) -> tuple[str, int, int] | None:
+    """Return (method, split_seed, train_seed) for a per-split result stem."""
+    match = re.fullmatch(r'(.+)__seed(\d+)(?:__init(\d+))?', stem)
+    if match is None:
+        return None
+    split_seed = int(match.group(2))
+    train_seed = int(match.group(3)) if match.group(3) else split_seed
+    return match.group(1), split_seed, train_seed
+
+
 def _aggregate(output_root: Path, methods: list[str], seeds: list[int]) -> None:
     discovered_methods = set(methods)
     for path in (output_root / 'per_split').glob('*__seed*.json'):
-        method, separator, seed_text = path.stem.rpartition('__seed')
-        if separator and seed_text.isdigit():
-            discovered_methods.add(method)
+        parsed = _parse_run_key(path.stem)
+        if parsed is not None:
+            discovered_methods.add(parsed[0])
     methods = [method for method in METHODS if method in discovered_methods]
     methods.extend(sorted(discovered_methods.difference(methods)))
 
@@ -564,15 +647,22 @@ def _aggregate(output_root: Path, methods: list[str], seeds: list[int]) -> None:
     for method in methods:
         method_records = []
         paths = sorted(
-            (output_root / 'per_split').glob(f'{method}__seed*.json'),
-            key=lambda path: int(path.stem.rpartition('__seed')[2]),
+            (
+                path
+                for path in (output_root / 'per_split').glob(f'{method}__seed*.json')
+                if (_parse_run_key(path.stem) or (None,))[0] == method
+            ),
+            key=lambda path: _parse_run_key(path.stem)[1:],
         )
+        split_seeds = {_parse_run_key(path.stem)[1] for path in paths}
         for path in paths:
             method_records.append(json.loads(path.read_text(encoding='utf-8')))
         if not method_records:
             continue
 
         def mean_std(values):
+            # Historical summaries used the population SD (ddof=0); retained
+            # here for continuity. Revision tables are rebuilt with ddof=1.
             array = np.asarray(values, dtype=np.float64)
             return float(array.mean()), float(array.std())
 
@@ -583,6 +673,7 @@ def _aggregate(output_root: Path, methods: list[str], seeds: list[int]) -> None:
         row = {
             'method': method,
             'n_seeds': len(method_records),
+            'n_splits': len(split_seeds),
             'clean_macro_f1_mean': clean_f1[0],
             'clean_macro_f1_std': clean_f1[1],
             'clean_macro_auroc_mean': clean_auroc[0],
@@ -633,8 +724,7 @@ def _aggregate(output_root: Path, methods: list[str], seeds: list[int]) -> None:
 
 def main() -> None:
     args = _parse_args()
-    if args.eval_only_checkpoint_root is not None and args.stage != 'e2':
-        raise ValueError('--eval-only-checkpoint-root is only valid with --stage e2')
+    set_infer_natural_mask(args.infer_natural_mask)
     args.device = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     if args.methods is None:
         if args.stage == 'e1':
@@ -695,8 +785,12 @@ def main() -> None:
     completed = 0
     for method in args.methods:
         for seed in args.seeds:
-            result = _run_one(args, method, int(seed), output_root)
-            completed += int(result is not None)
+            train_seeds = args.train_seeds or [int(seed)]
+            for train_seed in train_seeds:
+                result = _run_one(
+                    args, method, int(seed), output_root, train_seed=int(train_seed)
+                )
+                completed += int(result is not None)
     _aggregate(output_root, list(args.methods), [int(seed) for seed in args.seeds])
     print(f'[summary] completed={completed} elapsed={time.time() - start:.1f}s')
 
