@@ -29,6 +29,17 @@ from src.utils.seed import set_seed  # noqa: E402
 
 
 BENCHMARKS = {
+    'concat_matched': {
+        'stage': 'e1',
+        'checkpoint_method': 'concat_matched',
+        'supports_feature_extraction': True,
+    },
+    'token_concat_matched': {
+        'stage': 'e1',
+        'checkpoint_method': 'token_concat_matched',
+        'supports_feature_extraction': True,
+        'root': 'SEIS-REV/E1-token-concat/event_type/{backbone}',
+    },
     'concat': {
         'stage': 'e1',
         'checkpoint_method': 'concat',
@@ -60,6 +71,7 @@ BENCHMARKS = {
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--methods', nargs='+', choices=tuple(BENCHMARKS), default=None)
+    parser.add_argument('--backbone', choices=('sundial', 'chronos2', 'mantis_v2'), default='sundial')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--device', default=None)
     parser.add_argument('--batch-size', type=int, default=64)
@@ -70,7 +82,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument('--no-bf16', action='store_true')
     parser.add_argument(
         '--output',
-        default='results/SEIS-EFFICIENCY/pnw/event_type/mvp/efficiency.json',
+        default=None,
+        help='default: results/SEIS-EFFICIENCY/pnw/event_type/<mvp|chronos2|mantis_v2>/efficiency.json',
     )
     return parser.parse_args()
 
@@ -78,7 +91,7 @@ def _parse_args() -> argparse.Namespace:
 def _experiment_args(args: argparse.Namespace) -> argparse.Namespace:
     """Provide the model-construction settings frozen in the E1/E2 protocol."""
     return argparse.Namespace(
-        backbone='sundial',
+        backbone=args.backbone,
         sundial_repo='thuml/sundial-base-128m',
         chronos2_repo='amazon/chronos-2',
         mantis_v2_repo='paris-noah/MantisV2',
@@ -92,18 +105,17 @@ def _experiment_args(args: argparse.Namespace) -> argparse.Namespace:
     )
 
 
-def _checkpoint_path(method: str, seed: int) -> Path:
+SUBDIR = {'sundial': 'mvp', 'chronos2': 'chronos2', 'mantis_v2': 'mantis_v2'}
+
+
+def _checkpoint_path(method: str, seed: int, backbone: str = 'sundial') -> Path:
     config = BENCHMARKS[method]
-    return (
-        ROOT
-        / 'results'
-        / f"SEIS-{config['stage'].upper()}"
-        / 'pnw'
-        / 'event_type'
-        / 'mvp'
-        / 'checkpoints'
-        / f"{config['checkpoint_method']}__seed{seed}.pt"
-    )
+    if 'root' in config:
+        root = ROOT / 'results' / config['root'].format(backbone=backbone)
+    else:
+        root = (ROOT / 'results' / f"SEIS-{config['stage'].upper()}" / 'pnw' / 'event_type'
+                / SUBDIR[backbone])
+    return root / 'checkpoints' / f"{config['checkpoint_method']}__seed{seed}.pt"
 
 
 def _restore_checkpoint(model: torch.nn.Module, path: Path) -> dict:
@@ -123,7 +135,7 @@ def _restore_checkpoint(model: torch.nn.Module, path: Path) -> dict:
     with torch.no_grad():
         for name, value in checkpoint['trainable_state_dict'].items():
             parameters[name].copy_(value.to(dtype=parameters[name].dtype))
-        for name, value in checkpoint.get('buffer_state_dict', {}).items():
+        for name, value in (checkpoint.get('buffer_state_dict') or {}).items():
             if name not in buffers:
                 raise ValueError(f'unexpected checkpoint buffer {name!r} in {path}')
             buffers[name].copy_(value.to(dtype=buffers[name].dtype))
@@ -256,7 +268,11 @@ def main() -> None:
     args.device = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     if args.batch_size <= 0 or args.repeats <= 0 or args.warmup_batches < 0:
         raise ValueError('batch size and repeats must be positive; warmup must be nonnegative')
+    if args.backbone != 'sundial' and args.methods is None:
+        args.methods = ['concat_matched', 'token_concat_matched', 'seis3c', 'seis3c_robust']
     methods = args.methods or list(BENCHMARKS)
+    if args.output is None:
+        args.output = f'results/SEIS-EFFICIENCY/pnw/event_type/{SUBDIR[args.backbone]}/efficiency.json'
     set_seed(args.seed)
 
     test_dataset = PNWLPDataset(
@@ -284,7 +300,7 @@ def main() -> None:
     use_bf16 = not args.no_bf16
     payload = {
         'protocol': {
-            'backbone': 'sundial',
+            'backbone': args.backbone,
             'dataset': 'PNW',
             'task': 'event_type',
             'split': 'test',
@@ -310,7 +326,7 @@ def main() -> None:
     output_path = Path(args.output)
     experiment_args = _experiment_args(args)
     for method in methods:
-        checkpoint_path = _checkpoint_path(method, args.seed)
+        checkpoint_path = _checkpoint_path(method, args.seed, args.backbone)
         if not checkpoint_path.exists():
             raise FileNotFoundError(checkpoint_path)
         model = _build_model(
@@ -341,6 +357,9 @@ def main() -> None:
                 feature_records.append(record)
                 print(f'[{method}] feature repeat={repeat + 1} seconds={record["seconds"]:.3f}')
         inference_records = []
+        if str(args.device).startswith('cuda'):
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats(args.device)
         for repeat in range(args.repeats):
             record = _measure_pass(
                 model,
@@ -362,6 +381,11 @@ def main() -> None:
             ),
             'feature_extraction': _summary(feature_records) if feature_records else None,
             'inference': _summary(inference_records),
+            'n_total_parameters': sum(parameter.numel() for parameter in model.parameters()),
+            'inference_peak_gpu_gb': (
+                torch.cuda.max_memory_allocated(args.device) / 1e9
+                if str(args.device).startswith('cuda') else None
+            ),
             'feature_extraction_repeats': feature_records,
             'inference_repeats': inference_records,
         }

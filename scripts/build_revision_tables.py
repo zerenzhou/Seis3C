@@ -577,7 +577,17 @@ def table_ablation() -> str:
     ablation_body = '\n'.join(lines)
 
     # Panel B: footprint and cost
-    eff = _load(RES / 'SEIS-EFFICIENCY' / 'pnw' / 'event_type' / 'mvp' / 'efficiency.json') or {'methods': {}}
+    effs = {b: (_load(REV / 'efficiency' / f'{b}.json') or {'methods': {}})['methods']
+            for b in ('sundial', 'chronos2', 'mantis_v2')}
+
+    def latency(b, m):
+        entry = effs[b].get(m)
+        if not entry:
+            return 'n/a', 'n/a'
+        mem = entry.get('inference_peak_gpu_gb')
+        return (f"{entry['inference']['milliseconds_per_record_mean']:.2f}",
+                f'{mem:.2f}' if mem is not None else 'n/a')
+
     fp = []
     for b in ('sundial', 'chronos2', 'mantis_v2'):
         for m, label, root in (('concat_matched', 'Pooled concat + MLP', e1_roots('event_type', b)[0]),
@@ -594,19 +604,18 @@ def table_ablation() -> str:
             mem = [r.get('peak_gpu_gb') for r in recs if r.get('peak_gpu_gb')]
             t = f'{np.mean(secs) / 3600:.2f}' if secs else 'n/a'
             g = f'{np.mean(mem):.1f}' if mem else 'n/a'
-            lat = 'n/a'
-            if b == 'sundial' and m in eff['methods']:
-                lat = f"{eff['methods'][m]['inference']['milliseconds_per_record_mean']:.2f}"
-            fp.append(f'    {NAME[b]} & {label} & {tr:,} & {tot_s} & {pct} & {t} & {g} & {lat} \\\\')
+            lat, imem = latency(b, m)
+            fp.append(f'    {NAME[b]} & {label} & {tr:,} & {tot_s} & {pct} & {t} & {g} & {lat} & {imem} \\\\')
     x = [_load(RES / 'SEIS-E1' / 'pnw' / 'event_type' / 'mvp' / 'per_split' / f'xresnet_sup__seed{s}.json') for s in SPLITS]
     x = [r for r in x if r]
     if x:
         secs = [r.get('train_seconds') for r in x if r.get('train_seconds')]
         mem = [r.get('peak_gpu_gb') for r in x if r.get('peak_gpu_gb')]
-        lat = eff['methods'].get('xresnet_robust', {}).get('inference', {}).get('milliseconds_per_record_mean')
+        lat, imem = latency('sundial', 'xresnet_robust')
+        t = f'{np.mean(secs) / 3600:.2f}' if secs else 'n/a'
+        g = f'{np.mean(mem):.1f}' if mem else 'n/a'
         fp.append(f"    XResNet1D & supervised & {int(x[0]['n_trainable']):,} & {int(x[0]['n_trainable']):,} & 100\\% & "
-                  f"{np.mean(secs) / 3600:.2f} & {np.mean(mem):.1f} & {lat:.2f} \\\\" if secs and mem and lat else
-                  f"    XResNet1D & supervised & {int(x[0]['n_trainable']):,} & {int(x[0]['n_trainable']):,} & 100\\% & n/a & n/a & n/a \\\\")
+                  f"{t} & {g} & {lat} & {imem} \\\\")
     footprint = '\n'.join(fp)
     return rf'''\begin{{table}}[!htbp]
   \centering
@@ -618,8 +627,10 @@ def table_ablation() -> str:
   designed, parameter-matched controls rather than single-component removals.
   Bold marks the best mean in each column (lowest for Drop). Panel B reports
   trainable and total parameters, mean E1 training time and peak GPU memory
-  per run (NVIDIA GB10, batch 32, bf16), and clean inference latency per
-  three-component record on the test split (batch 64; Sundial only).}}
+  per training run (NVIDIA GB10, batch 32, bf16), and, for split 42, mean GPU
+  compute time per three-component record over the full clean test split
+  (27,740 records, batch 64, bf16, three repeats; excludes data loading) and
+  peak GPU memory during inference.}}
   \label{{tab:ablation-footprint}}
   \scriptsize
   \setlength{{\tabcolsep}}{{3pt}}
@@ -640,12 +651,12 @@ def table_ablation() -> str:
 
   \medskip
   \begin{{adjustbox}}{{max width=\textwidth}}
-  \begin{{tabular}}{{@{{}}llrrrccc@{{}}}}
+  \begin{{tabular}}{{@{{}}llrrrcccc@{{}}}}
     \toprule
-    \multicolumn{{8}}{{l}}{{\textbf{{B. Model footprint and cost}}}} \\
+    \multicolumn{{9}}{{l}}{{\textbf{{B. Model footprint and cost}}}} \\
     Backbone & Configuration & \shortstack{{Trainable\\parameters}} & \shortstack{{Total\\parameters}} &
     \shortstack{{Trainable\\share}} & \shortstack{{Train\\time (h)}} & \shortstack{{Peak\\memory (GB)}} &
-    \shortstack{{Latency\\(ms/record)}} \\
+    \shortstack{{Latency\\(ms/record)}} & \shortstack{{Inference\\memory (GB)}} \\
     \midrule
 {footprint}
     \bottomrule
