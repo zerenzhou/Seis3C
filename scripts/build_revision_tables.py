@@ -37,6 +37,7 @@ EXTRA_SEEDS = (1001, 1002)
 SUB = {'sundial': 'mvp', 'chronos2': 'chronos2', 'mantis_v2': 'mantis_v2'}
 NAME = {'sundial': 'Sundial', 'chronos2': 'Chronos-2', 'mantis_v2': 'Mantis-v2'}
 PENDING = r'\pending{run}'
+FAILURE_F1 = 0.65  # Miss.-Z Macro-F1 below this marks a failed robust run
 # (setting, backbone, method) combinations that are queued but not finished.
 # Contrasts involving an unfinished, unqueued method are omitted instead.
 QUEUED = {
@@ -423,27 +424,31 @@ def table_e2() -> str:
   \end{{tabular}}
   \end{{adjustbox}}''')
     # Panel C: backbones
-    keys = ['f1', 'robust', 'drop', 'worst']
+    keys = ['f1', 'robust', 'worst', 'drop_z']
     lines = []
     for b in ('sundial', 'chronos2', 'mantis_v2'):
-        roots = [RES / 'SEIS-E2' / 'pnw' / 'event_type' / SUB[b], REV / 'E2-token-concat' / 'event_type' / b]
+        roots = [RES / 'SEIS-E2' / 'pnw' / 'event_type' / SUB[b], REV / 'E2-token-concat' / 'event_type' / b,
+                 REV / 'E2-train-seeds' / 'event_type' / b]
         methods = [('concat_matched_robust', 'Pooled-Matched-Robust'),
                    ('token_concat_matched_robust', 'Token-Matched-Robust'),
                    ('seis3c_robust', '\\method-Robust')]
-        vals = {m: [split_values(roots, m, k) for k in keys] for m, _ in methods}
+        vals = {m: [split_values(roots, m, k, seeds=True) for k in keys] for m, _ in methods}
+        fails = {}
+        for m, _ in methods:
+            dz = [v for split in SPLITS for v in runs(roots, m, split, 'drop_z').values()]
+            fails[m] = f'{sum(v < FAILURE_F1 for v in dz)}/{len(dz)}' if dz else 'n/a'
         present = [(m, l) for m, l in methods if any(v is not None for v in vals[m])]
-        best = {k: bold_max({m: vals[m][i] for m, _ in present}, lower_is_better=(k == 'drop'))
-                for i, k in enumerate(keys)}
+        best = {k: bold_max({m: vals[m][i] for m, _ in present}) for i, k in enumerate(keys)}
         lines.append(f'    \\multirow{{{len(present)}}}{{*}}{{{NAME[b]}}}')
         for m, label in present:
             lines.append(f'      & {label} & ' + ' & '.join(
-                fmt(vals[m][i], bold=m in best[k]) for i, k in enumerate(keys)) + ' \\\\')
+                fmt(vals[m][i], bold=m in best[k]) for i, k in enumerate(keys)) + f' & {fails[m]} \\\\')
         lines.append('    \\addlinespace')
     out.append(rf'''  \begin{{adjustbox}}{{max width=\textwidth}}
-  \begin{{tabular}}{{@{{}}L{{0.11\linewidth}}L{{0.25\linewidth}}cccc@{{}}}}
+  \begin{{tabular}}{{@{{}}L{{0.11\linewidth}}L{{0.25\linewidth}}ccccc@{{}}}}
     \toprule
-    \multicolumn{{6}}{{l}}{{\textbf{{C. Robust-trained designs across backbones}}}} \\
-    Backbone & Method & Clean & Robust Avg. & Drop & Worst \\
+    \multicolumn{{7}}{{l}}{{\textbf{{C. Robust-trained designs across backbones (all training runs)}}}} \\
+    Backbone & Method & Clean & Robust Avg. & Worst & Miss.-Z & \shortstack{{Miss.-Z\\failures}} \\
     \midrule
 {chr(10).join(lines[:-1])}
     \bottomrule
@@ -459,7 +464,11 @@ def table_e2() -> str:
   Equations~\eqref{{eq:robust-f1}}--\eqref{{eq:robust-drop}}; Worst is the minimum
   condition F1 within a split. In the clean condition, naturally vertical-only
   records (27\% of test traces) are presented with zero-filled horizontals
-  marked observed. Bold marks the best mean in each column (lowest for Drop)
+  marked observed. Panels A and B use one training run per split. Panel C
+  averages, within each split, all available training runs (three per split
+  for Sundial, one for Chronos-2 and Mantis-v2) before taking mean and SD over
+  splits; Miss.-Z failures counts runs with Miss.-Z Macro-F1 below
+  {FAILURE_F1}. Bold marks the best mean in each column (lowest for Drop)
   within each panel or backbone.}}
   \label{{tab:e2-main}}
   \scriptsize
