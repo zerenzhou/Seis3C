@@ -9,11 +9,11 @@ authors:
   - family-names: Zhou
     given-names: Zeren
     orcid: "https://orcid.org/0009-0004-4380-8082"
-    affiliation: "Faculty of Computer Science and Information Technology, Universiti Malaya"
+    affiliation: "Faculty of Computer Science and Information Technology, University of Malaya"
   - family-names: Loo
     given-names: Chu Kiong
     orcid: "https://orcid.org/0000-0001-7867-2665"
-    affiliation: "Faculty of Computer Science and Information Technology, Universiti Malaya"
+    affiliation: "Faculty of Computer Science and Information Technology, University of Malaya"
 keywords:
   - seismology
   - time-series foundation models
