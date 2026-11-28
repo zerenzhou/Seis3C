@@ -196,7 +196,8 @@ def params(roots, method) -> str:
 
 def e1_roots(task, backbone):
     return [RES / 'SEIS-E1' / 'pnw' / task / SUB[backbone],
-            REV / 'E1-token-concat' / task / backbone]
+            REV / 'E1-token-concat' / task / backbone,
+            REV / 'E1-token-z-only' / task / backbone]
 
 
 E1_ROWS = [
@@ -206,6 +207,7 @@ E1_ROWS = [
     ('native_multivariate', 'Native multivariate, linear'),
     ('native_multivariate_matched', 'Native multivariate + matched MLP'),
     ('concat_matched', 'Pooled concat + matched MLP'),
+    ('token_z_only_matched', 'Token, Z only + matched MLP'),
     ('token_concat_matched', 'Token concat + matched MLP'),
     ('seis3c', '\\method'),
 ]
@@ -248,9 +250,9 @@ def table_e1() -> str:
         lines.append(f'    \\multirow{{{len(rows)}}}{{*}}{{{group}}}')
         for method, label, vals, p in rows:
             cells = [fmt(v, bold=(key, method) in best[c]) for c, v in zip(cols, vals)]
-            if method == 'token_concat_matched' and vals[2] is None:
-                cells[2] = PENDING
-            if method == 'token_concat_matched':
+            if method.startswith('token') and vals[2] is None:
+                cells[2] = 'n/a'
+            if method.startswith('token'):
                 cells[3] = 'n/a'
             lines.append(f'      & {label} & ' + ' & '.join(cells) + f' & {p} \\\\')
         lines.append('    \\addlinespace')
@@ -339,6 +341,7 @@ def table_contrasts() -> tuple[str, pd.DataFrame]:
     rows = []
     for setting, b, roots, key, tok, pooled, s3c in contrast_specs():
         for cand, ref, name in ((tok, pooled, 'Token $-$ pooled'),
+                                (tok, 'token_z_only_matched', 'Token $-$ Z-only token'),
                                 (s3c, tok, '\\method $-$ token'),
                                 (s3c, pooled, '\\method $-$ pooled')):
             row = contrast_row(setting, b, cand, ref, roots, roots, key)

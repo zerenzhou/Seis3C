@@ -3,8 +3,8 @@
 [![Software DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24622748.svg)](https://doi.org/10.5281/zenodo.24622748)
 [![Data DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24622871.svg)](https://doi.org/10.5281/zenodo.24622871)
 
-Code for the article *Token-level adaptation of frozen time-series foundation
-models to three-component seismic waveforms* (Zhou and Loo).
+Code for the article *Seis3C: time-aligned token adaptation of frozen
+time-series foundation models to three-component seismic waveforms* (Zhou and Loo).
 
 The study adapts frozen general-purpose time-series foundation models (TSFMs:
 Sundial, Chronos-2, Mantis-v2) to synchronized three-component (Z/N/E) seismic

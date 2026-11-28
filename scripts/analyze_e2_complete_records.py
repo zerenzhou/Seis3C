@@ -54,6 +54,7 @@ E1_ROOTS = [
     'results/SEIS-REV/E1-token-concat/event_type/sundial',
     'results/SEIS-REV/E1-token-concat/event_type/chronos2',
     'results/SEIS-REV/E1-token-concat/event_type/mantis_v2',
+    'results/SEIS-REV/E1-token-z-only/event_type/sundial',
     'results/SEIS-REV/E1-train-seeds/event_type/sundial',
     'results/SEIS-REV/E1-train-seeds/event_type/chronos2',
     'results/SEIS-REV/E1-train-seeds/event_type/mantis_v2',
