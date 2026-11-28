@@ -22,13 +22,17 @@ trainable capacity:
   with component-identity and observation-mask embeddings and pooled with
   mask-aware gates (`Seis3CAdapter`).
 
-The main finding is that keeping the temporal tokens through a nonlinear head
-before pooling is the key design choice; explicit cross-component fusion adds
-nothing beyond token-level concatenation for Sundial and Chronos-2 and helps
-only the coarse-token Mantis-v2 backbone on clean records, and robustness to
-missing components comes from channel-mask training. A Z-only token-level
-control (`token_z_only_matched`) separates the effect of temporal tokens from
-that of combining components. See the article for details.
+Seis3C improves on pooled concatenation because it combines the components at
+aligned token positions before temporal pooling. Controls locate the gain:
+with Sundial, P-wave polarity relies on the vertical temporal tokens alone
+(vertical-only token head, `token_z_only_matched`), whereas
+earthquake/explosion classification also needs the components combined at the
+token level; with Sundial and Chronos-2 the geometry-specific modules
+(component identity, observation masks, attention) can be replaced by plain
+token concatenation without loss, and they help only the coarse-token
+Mantis-v2 backbone. Robustness to missing components comes from channel-mask
+training. See the article for details and for the variation of each effect
+across splits and training runs.
 
 ![Seis3C architecture](docs/images/seis3c_architecture.png)
 
