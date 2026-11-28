@@ -1,7 +1,7 @@
 # Seis3C
 
-[![Software DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24622748.svg)](https://doi.org/10.5281/zenodo.24622748)
-[![Data DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24622871.svg)](https://doi.org/10.5281/zenodo.24622871)
+[![Software DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24631762.svg)](https://doi.org/10.5281/zenodo.24631762)
+[![Data DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24631614.svg)](https://doi.org/10.5281/zenodo.24631614)
 
 Code for the article *Seis3C: time-aligned token adaptation of frozen
 time-series foundation models to three-component seismic waveforms* (Zhou and Loo).
@@ -69,9 +69,9 @@ Trained adapter weights (trainable parameters only; frozen backbones are
 loaded from their public checkpoints), per-split test predictions (logits,
 labels, sample IDs and event-group keys for every evaluated condition),
 per-run result files, exact trace-level split membership, and the code
-snapshot are archived on Zenodo: [10.5281/zenodo.24622871](https://doi.org/10.5281/zenodo.24622871).
+snapshot are archived on Zenodo: [10.5281/zenodo.24631614](https://doi.org/10.5281/zenodo.24631614).
 This software release is archived as
-[10.5281/zenodo.24622748](https://doi.org/10.5281/zenodo.24622748) (v1.0.0).
+[10.5281/zenodo.24631762](https://doi.org/10.5281/zenodo.24631762) (v1.1.0).
 
 ## Environment
 
