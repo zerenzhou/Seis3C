@@ -341,7 +341,7 @@ def table_contrasts() -> tuple[str, pd.DataFrame]:
     rows = []
     for setting, b, roots, key, tok, pooled, s3c in contrast_specs():
         for cand, ref, name in ((tok, pooled, 'Token $-$ pooled'),
-                                (tok, 'token_z_only_matched', 'Token $-$ Z-only token'),
+                                (tok, 'token_z_only_matched', 'Token $-$ token, Z only'),
                                 (s3c, tok, '\\method $-$ token'),
                                 (s3c, pooled, '\\method $-$ pooled')):
             row = contrast_row(setting, b, cand, ref, roots, roots, key)
@@ -659,8 +659,8 @@ def table_ablation() -> str:
   \centering
   \caption{{Ablation and model footprint. Panel A isolates \method components on
   the Sundial backbone under the E2 protocol, scored on complete
-  three-component records with one training run per split; between-run
-  variation of comparable E2 differences is about 0.01--0.04
+  three-component records with one training run per split; the between-run
+  standard deviation of comparable Sundial E2 differences is 0.014--0.020
   (Table~\ref{{tab:design-contrasts}}), so single rows should not be ranked.
   Missing mean averages Miss.-1H, Miss.-Z, and Z-only; $\Delta$ is the full
   model minus the row in robust-average Macro-F1, paired by split. Cells give
@@ -760,6 +760,18 @@ def table_e3() -> str:
 
 # ------------------------------------------------------- supplementary tables
 
+_STAGE_ORDER = {'E1': 0, 'E2': 1}
+_BACKBONE_ORDER = {'sundial': 0, 'chronos2': 1, 'mantis_v2': 2}
+_METHOD_ORDER = {m: i for i, m in enumerate((
+    'concat', 'concat_matched', 'token_z_only_matched', 'token_concat_matched', 'seis3c', 'xresnet_sup',
+    'concat_matched_robust', 'token_concat_matched_robust', 'seis3c_robust'))}
+
+
+def _row_key(stage, backbone, method, split=0):
+    backbone = {v: k for k, v in NAME.items()}.get(backbone, backbone)
+    return (_STAGE_ORDER.get(stage, 9), _BACKBONE_ORDER.get(backbone, 9), _METHOD_ORDER.get(method, 99), split)
+
+
 def _si_table(label, caption, colspec, head, body, size='\\scriptsize'):
     return rf"""\begin{{table}}[!htbp]
   \centering
@@ -800,7 +812,7 @@ def si_e0_protocol() -> str:
                      'Sundial frozen linear probe (E0) on the E1 splits and P-arrival windows under two '
                      'normalizations and two test-set class balances. Balanced uses the E0 survey\'s '
                      'class-balanced validation/test sets; natural keeps the 8.5\\% explosion prevalence used '
-                     'in E1--E3. Mean $\\pm$ sample SD over three splits.',
+                     'in E1 and E2. Mean $\\pm$ sample SD over three splits.',
                      '@{}llrcc@{}', 'Normalization & Test balance & $n$ test & Macro-F1 & AUROC',
                      '\n'.join(lines))
 
@@ -811,11 +823,13 @@ def si_per_class() -> str:
     names = {'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method', 'xresnet_sup': 'XResNet1D-Sup',
              'concat_matched_robust': 'Pooled-Matched-Robust', 'seis3c_robust': '\\method-Robust',
              'token_concat_matched': 'Token concat + MLP', 'token_concat_matched_robust': 'Token-Matched-Robust'}
-    lines = []
+    rows = []
     for (stage, b, m), g in frame.groupby(['stage', 'backbone', 'method'], sort=False):
         cells = [fmt(g[c].to_numpy(), 3) for c in ('macro_auroc', 'explosion_precision', 'explosion_recall',
                                                     'earthquake_precision', 'earthquake_recall')]
-        lines.append(f'    {stage} & {NAME[b]} & {names.get(m, m)} & ' + ' & '.join(cells) + ' \\\\')
+        rows.append((_row_key(stage, b, m),
+                     f'    {stage} & {NAME[b]} & {names.get(m, m)} & ' + ' & '.join(cells) + ' \\\\'))
+    lines = [line for _, line in sorted(rows)]
     return _si_table('tab:per-class',
                      'Earthquake/explosion per-class precision and recall and macro-AUROC on '
                      'natural-prevalence test sets (about 25,500 earthquakes and 2,380 explosions per split). '
@@ -830,28 +844,30 @@ def si_confusion() -> str:
     names = {'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method', 'xresnet_sup': 'XResNet1D',
              'concat_matched_robust': 'Pooled-Matched-Robust', 'seis3c_robust': '\\method-Robust',
              'token_concat_matched': 'Token concat + MLP', 'token_concat_matched_robust': 'Token-Matched-Robust'}
-    lines = []
+    rows = []
     for r in data:
         if r['task'] != 'event_type':
             continue
         (tn, fp), (fn, tp) = r['rows_true_cols_pred']
-        lines.append(f"    {r['stage']} & {NAME[r['backbone']]} & {names.get(r['method'], r['method'])} & "
-                     f"{r['split']} & {tn:,} & {fp:,} & {fn:,} & {tp:,} \\\\")
+        rows.append((_row_key(r['stage'], r['backbone'], r['method'], int(r['split'])),
+                     f"    {r['stage']} & {NAME[r['backbone']]} & {names.get(r['method'], r['method'])} & "
+                     f"{r['split']} & {tn:,} & {fp:,} & {fn:,} & {tp:,} \\\\"))
+    lines = [line for _, line in sorted(rows)]
     return _si_table('tab:confusion',
                      'Per-split clean-test confusion counts for earthquake (negative) versus explosion '
                      '(positive). TN/FP: earthquakes predicted as earthquake/explosion; FN/TP: explosions '
                      'predicted as earthquake/explosion.',
                      '@{}lllrrrrr@{}', 'Stage & Backbone & Method & Split & TN & FP & FN & TP',
-                     '\n'.join(lines), size='\\tiny')
+                     '\n'.join(lines))
 
 
 def si_strata() -> str:
     frame = pd.read_csv(REV / 'analysis' / 'natural_missing_strata.csv')
     frame = frame[~frame['experiment'].str.contains('natural-mask')]
-    names = {'concat': '3C concat (linear)', 'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method',
+    names = {'concat': 'Pooled concat, linear', 'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method',
              'token_concat_matched': 'Token concat + MLP', 'concat_matched_robust': 'Pooled-Matched-Robust',
              'seis3c_robust': '\\method-Robust', 'token_concat_matched_robust': 'Token-Matched-Robust'}
-    lines = []
+    rows = []
     for (exp, m), g in frame.groupby(['experiment', 'method'], sort=False):
         stage, backbone = exp.split()[0], exp.split()[1]
         cells = []
@@ -859,7 +875,9 @@ def si_strata() -> str:
             v = g[g['stratum'] == stratum]
             cells.append(fmt(v['macro_f1'].to_numpy(), 3) if len(v) == 3 else 'n/a')
         n = g[g['stratum'] == 'natural Z-only']['n'].mean()
-        lines.append(f'    {stage} & {NAME.get(backbone, backbone)} & {names.get(m, m)} & ' + ' & '.join(cells) + ' \\\\')
+        rows.append((_row_key(stage, backbone, m),
+                     f'    {stage} & {NAME.get(backbone, backbone)} & {names.get(m, m)} & ' + ' & '.join(cells) + ' \\\\'))
+    lines = [line for _, line in sorted(rows)]
     return _si_table('tab:strata',
                      'Clean-test Macro-F1 stratified by PNW \\texttt{trace\\_missing\\_channel}: complete '
                      'three-component records (about 19,700 per split), records missing one channel '
@@ -882,7 +900,7 @@ def si_natmask() -> str:
                 cells = []
                 for k in ('f1', 'robust', 'worst'):
                     if k not in keys:
-                        cells += ['', '']
+                        cells += ['--', '--']
                         continue
                     cells += [fmt(split_values(orig, m, k), 4), fmt(split_values(nat, m, k), 4)]
                 if split_values(nat, m, 'f1') is None:
@@ -893,7 +911,7 @@ def si_natmask() -> str:
     return _si_table('tab:natmask',
                      'Re-scoring stored checkpoints with a data-derived observation mask: raw components '
                      'that are identically zero are marked unobserved and excluded from the shared RMS. '
-                     '"As trained" uses the protocol of the main experiments (all components marked '
+                     '``As trained\'\' uses the protocol of the main experiments (all components marked '
                      'observed in clean views). No model is retrained. Mean $\\pm$ sample SD over three splits.',
                      '@{}lllcccccc@{}',
                      'Stage & Backbone & Method & \\multicolumn{2}{c}{Clean Macro-F1} & '

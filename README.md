@@ -57,7 +57,10 @@ across splits and training runs.
   stratified analyses, and generation of every manuscript table from results;
   `scripts/analyze_e2_complete_records.py` re-scores E1/E2 predictions on
   complete three-component records (E2 tables use these scores, because the
-  missing-Z view of a vertical-only record is an all-zero input)
+  missing-Z view of a vertical-only record is an all-zero input);
+  `scripts/analyze_snr_strata.py` stratifies E1 results by vertical-component
+  signal-to-noise ratio; `scripts/build_paper_figures.py --revision` draws
+  Figures 1(e, f) and 3
 - `scripts/run_revision_queue*.sh`: the revision experiment queue
 - `splits/`: split-unit assignments for every PNW protocol and seed
 - `tests/`: unit and protocol tests (synthetic inputs, no downloads)
