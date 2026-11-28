@@ -8,9 +8,11 @@ repository-code: "https://github.com/zerenzhou/Seis3C"
 authors:
   - family-names: Zhou
     given-names: Zeren
+    orcid: "https://orcid.org/0009-0004-4380-8082"
     affiliation: "Faculty of Computer Science and Information Technology, Universiti Malaya"
   - family-names: Loo
     given-names: Chu Kiong
+    orcid: "https://orcid.org/0000-0001-7867-2665"
     affiliation: "Faculty of Computer Science and Information Technology, Universiti Malaya"
 keywords:
   - seismology
