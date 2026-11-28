@@ -47,6 +47,16 @@ class TokenConcatAdapterTests(unittest.TestCase):
         swapped = x[:, [1, 0, 2], :]
         self.assertFalse(torch.allclose(self.model(x), self.model(swapped)))
 
+    def test_z_only_variant_uses_only_vertical_and_matches_capacity(self):
+        model = TokenConcatAdapter(self.base, num_classes=2, target_trainable_params=self.target,
+                                   adapter_dim=8, components=(0,))
+        self.assertLessEqual(abs(model.num_params(trainable_only=True) - self.target), 2 * 8 + 1)
+        model.eval()
+        x = torch.randn(2, 3, 16)
+        changed = x.clone(); changed[:, 1:] = torch.randn(2, 2, 16)
+        torch.testing.assert_close(model(x), model(changed))
+        self.assertEqual(METHODS['token_z_only_matched']['components'], (0,))
+
     def test_methods_registered(self):
         self.assertEqual(METHODS['token_concat_matched']['training_mode'], 'clean')
         self.assertEqual(METHODS['token_concat_matched_robust']['training_mode'], 'robust')

@@ -222,8 +222,13 @@ class TokenConcatAdapter(nn.Module):
         target_trainable_params: int,
         adapter_dim: int = 256,
         dropout: float = 0.1,
+        components: tuple[int, ...] = (0, 1, 2),
     ) -> None:
         super().__init__()
+        components = tuple(int(c) for c in components)
+        if not components or any(c not in (0, 1, 2) for c in components) or len(set(components)) != len(components):
+            raise ValueError(f'components must be distinct indices in (0, 1, 2), got {components}')
+        self.components = components
         for name in ('extract_tokens', '_preprocess', 'feature_dim'):
             if not hasattr(base_wrapper, name):
                 raise TypeError(f'base_wrapper must expose {name}')
@@ -242,7 +247,7 @@ class TokenConcatAdapter(nn.Module):
         self.base.eval()
 
         base_dim = int(base_wrapper.feature_dim)
-        concat_dim = 3 * self.adapter_dim
+        concat_dim = len(self.components) * self.adapter_dim
         self.feature_dim = concat_dim
         # Width-independent parameters: shared projection, input/output
         # LayerNorms, second-linear bias, and the classifier.
@@ -286,18 +291,20 @@ class TokenConcatAdapter(nn.Module):
         if x.dim() != 3 or x.shape[1] != 3:
             raise ValueError(f'TokenConcatAdapter expects (B, 3, T), got {tuple(x.shape)}')
         batch_size, _, trace_length = x.shape
-        component_batch = x.reshape(batch_size * 3, 1, trace_length)
+        n_comp = len(self.components)
+        selected = x[:, list(self.components), :]
+        component_batch = selected.reshape(batch_size * n_comp, 1, trace_length)
         with torch.no_grad():
             tokens = self.base.extract_tokens(self.base._preprocess(component_batch))
-        if tokens.dim() != 3 or tokens.shape[0] != batch_size * 3:
+        if tokens.dim() != 3 or tokens.shape[0] != batch_size * n_comp:
             raise RuntimeError(
-                'extract_tokens must return (B*3, token_length, feature_dim); '
+                f'extract_tokens must return (B*{n_comp}, token_length, feature_dim); '
                 f'got {tuple(tokens.shape)}'
             )
         token_length = tokens.shape[1]
-        tokens = tokens.reshape(batch_size, 3, token_length, -1).permute(0, 2, 1, 3)
+        tokens = tokens.reshape(batch_size, n_comp, token_length, -1).permute(0, 2, 1, 3)
         tokens = self.feature_projection(tokens)
-        tokens = tokens.reshape(batch_size, token_length, 3 * self.adapter_dim)
+        tokens = tokens.reshape(batch_size, token_length, n_comp * self.adapter_dim)
         tokens = tokens + self.adapter(self.input_norm(tokens))
         return self.output_norm(tokens.mean(dim=1))
 

@@ -96,18 +96,42 @@ def metric(record: dict, key: str) -> float:
     raise KeyError(key)
 
 
+_COMPLETE = None
+
+
+def _complete_value(path: Path, key: str) -> float | None:
+    """E2 metric recomputed on complete three-component records (see
+    scripts/analyze_e2_complete_records.py); keys use the prefix 'c:'."""
+    global _COMPLETE
+    if _COMPLETE is None:
+        table = pd.read_csv(REV / 'analysis' / 'e2_complete_records.csv')
+        _COMPLETE = {row['result']: row for _, row in table.iterrows()}
+    row = _COMPLETE.get(str(path.relative_to(ROOT)))
+    if row is None:
+        return None
+    name = {'f1': 'clean', 'missing_mean': 'missing_mean'}.get(key, key)
+    return float(row[name])
+
+
+def _value(path: Path, key: str) -> float | None:
+    if key.startswith('c:'):
+        return _complete_value(path, key[2:]) if path.exists() else None
+    record = _load(path)
+    return None if record is None else metric(record, key)
+
+
 def runs(roots: list[Path], method: str, split: int, key: str, seeds: bool = True) -> dict[int, float]:
     """Return {train_seed: value} for one method and split across result roots."""
     out = {}
     for root in roots:
-        record = _load(root / 'per_split' / f'{method}__seed{split}.json')
-        if record is not None and split not in out:
-            out[split] = metric(record, key)
+        value = _value(root / 'per_split' / f'{method}__seed{split}.json', key)
+        if value is not None and split not in out:
+            out[split] = value
         if seeds:
             for seed in EXTRA_SEEDS:
-                record = _load(root / 'per_split' / f'{method}__seed{split}__init{seed}.json')
-                if record is not None and seed not in out:
-                    out[seed] = metric(record, key)
+                value = _value(root / 'per_split' / f'{method}__seed{split}__init{seed}.json', key)
+                if value is not None and seed not in out:
+                    out[seed] = value
     return out
 
 
@@ -296,10 +320,13 @@ def contrast_specs():
         for b in ('sundial', 'chronos2', 'mantis_v2'):
             roots = e1_roots(task, b) + ([seeds_e1(b)] if task == 'event_type' else [])
             specs.append((setting, b, roots, 'f1', 'token_concat_matched', 'concat_matched', 'seis3c'))
+    for b in ('sundial', 'chronos2', 'mantis_v2'):
+        roots = e1_roots('event_type', b) + [seeds_e1(b)]
+        specs.append(('E1 eq./expl., complete 3C', b, roots, 'c:f1', 'token_concat_matched', 'concat_matched', 'seis3c'))
     e2 = lambda b: [RES / 'SEIS-E2' / 'pnw' / 'event_type' / SUB[b], REV / 'E2-token-concat' / 'event_type' / b,  # noqa: E731
                     REV / 'E2-train-seeds' / 'event_type' / b]
     for b in ('sundial', 'chronos2', 'mantis_v2'):
-        specs.append(('E2 robust avg.', b, e2(b), 'robust', 'token_concat_matched_robust',
+        specs.append(('E2 robust avg.', b, e2(b), 'c:robust', 'token_concat_matched_robust',
                       'concat_matched_robust', 'seis3c_robust'))
     for unit, setting in (('station', 'Held-out stations'), ('source-block', 'Held-out source regions')):
         for b in ('sundial', 'chronos2'):
@@ -347,12 +374,15 @@ def table_contrasts() -> tuple[str, pd.DataFrame]:
   available training seeds; Split SD and Range describe the three split
   values; Run SD is the root-mean-square within-split SD across training seeds
   (n/a with one run per split); Positive counts paired runs with $\Delta>0$.
+  Rows marked ``complete 3C'' and all E2 rows are scored on complete
+  three-component test records only (about 19,700 per split), excluding the
+  naturally vertical-only records.
   Held-out evaluations use station or 0.5$^\circ$ source-region splits with
   one run per split.}}
   \label{{tab:design-contrasts}}
   \scriptsize
   \setlength{{\tabcolsep}}{{2.6pt}}
-  \renewcommand{{\arraystretch}}{{1.02}}
+  \renewcommand{{\arraystretch}}{{0.92}}
   \begin{{adjustbox}}{{max width=\textwidth}}
   \begin{{tabular}}{{@{{}}llllcccc@{{}}}}
     \toprule
@@ -368,8 +398,8 @@ def table_contrasts() -> tuple[str, pd.DataFrame]:
 
 
 E2_SUNDIAL = [
-    ('concat', '3C concat'),
-    ('concat_robust', 'Concat-Robust'),
+    ('concat', 'Pooled concat, linear'),
+    ('concat_robust', 'Pooled linear-Robust'),
     ('concat_matched_robust', 'Pooled-Matched-Robust'),
     ('token_concat_matched_robust', 'Token-Matched-Robust'),
     ('zh_norm', 'ZH-Norm'),
@@ -384,8 +414,8 @@ E2_REFS = [('seislm', 'SeisLM'), ('seisclip', 'SeisCLIP'), ('seismollm', 'SeisMo
 def table_e2() -> str:
     sundial = [RES / 'SEIS-E2' / 'pnw' / 'event_type' / 'mvp', REV / 'E2-token-concat' / 'event_type' / 'sundial']
     refs = [RES / 'SEIS-E2' / 'references' / 'event_type', RES / 'SEIS-E2' / 'pnw' / 'event_type' / 'mvp']
-    panels = [('A', ['f1', 'roth', 'm1h', 'drop_z'], ['Clean', 'Rot.-H', 'Miss.-1H', 'Miss.-Z'], [False] * 4),
-              ('B', ['z_only', 'robust', 'drop', 'worst'], ['Z-only', 'Robust Avg.', 'Drop', 'Worst'],
+    panels = [('A', ['c:f1', 'c:roth', 'c:m1h', 'c:drop_z'], ['Clean', 'Rot.-H', 'Miss.-1H', 'Miss.-Z'], [False] * 4),
+              ('B', ['c:z_only', 'c:robust', 'c:drop', 'c:worst'], ['Z-only', 'Robust Avg.', 'Drop', 'Worst'],
                [False, False, True, False])]
     out = []
     for panel, keys, heads, lower in panels:
@@ -424,7 +454,7 @@ def table_e2() -> str:
   \end{{tabular}}
   \end{{adjustbox}}''')
     # Panel C: backbones
-    keys = ['f1', 'robust', 'worst', 'drop_z']
+    keys = ['c:f1', 'c:robust', 'c:worst', 'c:drop_z']
     lines = []
     for b in ('sundial', 'chronos2', 'mantis_v2'):
         roots = [RES / 'SEIS-E2' / 'pnw' / 'event_type' / SUB[b], REV / 'E2-token-concat' / 'event_type' / b,
@@ -442,13 +472,13 @@ def table_e2() -> str:
         lines.append(f'    \\multirow{{{len(present)}}}{{*}}{{{NAME[b]}}}')
         for m, label in present:
             lines.append(f'      & {label} & ' + ' & '.join(
-                fmt(vals[m][i], bold=m in best[k]) for i, k in enumerate(keys)) + f' & {fails[m]} \\\\')
+                fmt(vals[m][i], bold=m in best[k]) for i, k in enumerate(keys)) + ' \\\\')
         lines.append('    \\addlinespace')
     out.append(rf'''  \begin{{adjustbox}}{{max width=\textwidth}}
-  \begin{{tabular}}{{@{{}}L{{0.11\linewidth}}L{{0.25\linewidth}}ccccc@{{}}}}
+  \begin{{tabular}}{{@{{}}L{{0.11\linewidth}}L{{0.25\linewidth}}cccc@{{}}}}
     \toprule
-    \multicolumn{{7}}{{l}}{{\textbf{{C. Robust-trained designs across backbones (all training runs)}}}} \\
-    Backbone & Method & Clean & Robust Avg. & Worst & Miss.-Z & \shortstack{{Miss.-Z\\failures}} \\
+    \multicolumn{{6}}{{l}}{{\textbf{{C. Robust-trained designs across backbones (all training runs)}}}} \\
+    Backbone & Method & Clean & Robust Avg. & Worst & Miss.-Z \\
     \midrule
 {chr(10).join(lines[:-1])}
     \bottomrule
@@ -458,22 +488,23 @@ def table_e2() -> str:
     return rf'''\begin{{table}}[!htbp]
   \centering
   \caption{{Cross-condition earthquake/explosion robustness (E2). All entries are
-  Macro-F1, mean $\pm$ sample standard deviation over the three event-group
-  splits. Rot.-H is the mean over the 11 nonzero horizontal rotations; Miss.-1H
-  averages missing N and missing E; Robust Avg. and Drop follow
+  Macro-F1 on the complete three-component test records (about 19,700 per
+  split), mean $\pm$ sample standard deviation over the three event-group
+  splits. Naturally vertical-only records are excluded because the synthetic
+  views either leave them unchanged or, for Miss.-Z, reduce them to all-zero
+  inputs; results on all records are in Supplementary
+  Table~\ref{{S-tab:e2-all-records}}. Rot.-H is the mean over the 11 nonzero horizontal rotations;
+  Miss.-1H averages missing N and missing E; Robust Avg. and Drop follow
   Equations~\eqref{{eq:robust-f1}}--\eqref{{eq:robust-drop}}; Worst is the minimum
-  condition F1 within a split. In the clean condition, naturally vertical-only
-  records (27\% of test traces) are presented with zero-filled horizontals
-  marked observed. Panels A and B use one training run per split. Panel C
-  averages, within each split, all available training runs (three per split
-  for Sundial, one for Chronos-2 and Mantis-v2) before taking mean and SD over
-  splits; Miss.-Z failures counts runs with Miss.-Z Macro-F1 below
-  {FAILURE_F1}. Bold marks the best mean in each column (lowest for Drop)
+  condition F1 within a split. Panels A and B use one training run per split.
+  Panel C averages, within each split, all available training runs (three per
+  split for Sundial, one for Chronos-2 and Mantis-v2) before taking mean and SD
+  over splits. Bold marks the best mean in each column (lowest for Drop)
   within each panel or backbone.}}
   \label{{tab:e2-main}}
   \scriptsize
   \setlength{{\tabcolsep}}{{3pt}}
-  \renewcommand{{\arraystretch}}{{1.02}}
+  \renewcommand{{\arraystretch}}{{0.93}}
 {panels_tex}
 \end{{table}}
 '''
@@ -526,12 +557,16 @@ def table_shortcut() -> str:
   membership as the waveform models, with the decision threshold chosen on
   validation Macro-F1; station identity is encoded as a smoothed training-set
   explosion rate. Held-out stations: test stations never appear in training.
-  Held-out source regions: events are split by 0.5$^\circ$ source cells. Entries
+  Held-out source regions: events are split by 0.5$^\circ$ source cells.
+  Station identity carries no information under held-out stations by
+  construction (AUROC 0.500); its Macro-F1 there reflects a degenerate
+  threshold. Metadata Macro-F1 uses a validation-selected threshold and
+  waveform Macro-F1 the argmax rule, so AUROC is the fairer comparison. Entries
   are mean $\pm$ sample standard deviation over three splits (one run per split).}}
   \label{{tab:shortcut}}
   \scriptsize
   \setlength{{\tabcolsep}}{{2.6pt}}
-  \renewcommand{{\arraystretch}}{{1.03}}
+  \renewcommand{{\arraystretch}}{{0.93}}
   \begin{{adjustbox}}{{max width=\textwidth}}
   \begin{{tabular}}{{@{{}}llcccccc@{{}}}}
     \toprule
@@ -561,17 +596,17 @@ ABLATIONS = [
 
 def table_ablation() -> str:
     roots = [RES / 'SEIS-E2' / 'pnw' / 'event_type' / 'mvp', REV / 'E2-token-concat' / 'event_type' / 'sundial']
-    keys = ['f1', 'roth', 'missing_mean', 'robust', 'drop', 'worst']
+    keys = ['c:f1', 'c:roth', 'c:missing_mean', 'c:robust', 'c:drop', 'c:worst']
     full = {k: split_values(roots, 'seis3c_robust', k) for k in keys}
     vals = {m: {k: split_values(roots, m, k) for k in keys} for m, _ in ABLATIONS}
-    best = {k: bold_max({m: vals[m][k] for m, _ in ABLATIONS}, lower_is_better=(k == 'drop')) for k in keys}
+    best = {k: bold_max({m: vals[m][k] for m, _ in ABLATIONS}, lower_is_better=(k == 'c:drop')) for k in keys}
     lines = []
     for m, label in ABLATIONS:
         cells = [fmt_stack(vals[m][k], bold=m in best[k]) for k in keys]
-        if m == 'seis3c_robust' or vals[m]['robust'] is None:
+        if m == 'seis3c_robust' or vals[m]['c:robust'] is None:
             delta = 'n/a'
         else:
-            d = full['robust'] - vals[m]['robust']
+            d = full['c:robust'] - vals[m]['c:robust']
             delta = f'\\shortstack{{${d.mean():+.4f}$\\\\$\\pm {d.std(ddof=1):.4f}$}}'
         lines.append(f'    {label} & ' + ' & '.join(cells) + f' & {delta} \\\\')
     ablation_body = '\n'.join(lines)
@@ -620,10 +655,13 @@ def table_ablation() -> str:
     return rf'''\begin{{table}}[!htbp]
   \centering
   \caption{{Ablation and model footprint. Panel A isolates \method components on
-  the Sundial backbone under the E2 protocol; Missing mean averages Miss.-1H,
-  Miss.-Z, and Z-only; $\Delta$ is the full model minus the row in
-  robust-average Macro-F1, paired by split. Cells give the mean above $\pm$ one
-  sample standard deviation over three splits. $\ddagger$ marks separately
+  the Sundial backbone under the E2 protocol, scored on complete
+  three-component records with one training run per split; between-run
+  variation of comparable E2 differences is about 0.01--0.04
+  (Table~\ref{{tab:design-contrasts}}), so single rows should not be ranked.
+  Missing mean averages Miss.-1H, Miss.-Z, and Z-only; $\Delta$ is the full
+  model minus the row in robust-average Macro-F1, paired by split. Cells give
+  the mean above $\pm$ one sample standard deviation over three splits. $\ddagger$ marks separately
   designed, parameter-matched controls rather than single-component removals.
   Bold marks the best mean in each column (lowest for Drop). Panel B reports
   trainable and total parameters, mean E1 training time and peak GPU memory
@@ -669,7 +707,7 @@ def table_ablation() -> str:
 def table_e3() -> str:
     lines = []
     for direction, title in (('stead_to_pnw', 'A. STEAD $\\rightarrow$ PNW'), ('pnw_to_stead', 'B. PNW $\\rightarrow$ STEAD')):
-        lines.append(f'    \\multicolumn{{7}}{{l}}{{\\textbf{{{title}}}}} \\\\')
+        lines.append(f'    \\multicolumn{{6}}{{l}}{{\\textbf{{{title}}}}} \\\\')
         roots = [RES / 'SEIS-E3' / direction / 'mvp', RES / 'SEIS-E3' / direction / 'references']
         rows = [('concat_matched_robust', 'Sundial Pooled-Matched-Robust'), ('seis3c_robust', 'Sundial \\method-Robust'),
                 ('seislm', 'SeisLM frozen-linear'), ('seisclip', 'SeisCLIP frozen-linear'),
@@ -703,16 +741,15 @@ def table_e3() -> str:
   \label{{tab:e3-main}}
   \scriptsize
   \setlength{{\tabcolsep}}{{2.4pt}}
-  \begin{{adjustbox}}{{max width=\textwidth}}
-  \begin{{tabular}}{{@{{}}lcccccc@{{}}}}
+  \resizebox{{\textwidth}}{{!}}{{%
+  \begin{{tabular}}{{@{{}}lccccc@{{}}}}
     \toprule
     Method & \shortstack{{Source\\AUROC}} & \shortstack{{Target\\AUROC}} & \shortstack{{Transfer\\drop}} &
     \shortstack{{Target\\Macro-F1}} & \shortstack{{$\Delta$ target AUROC\\(range)}} \\
     \midrule
 {body}
     \bottomrule
-  \end{{tabular}}
-  \end{{adjustbox}}
+  \end{{tabular}}}}
 \end{{table}}
 '''
 
@@ -758,7 +795,7 @@ def si_e0_protocol() -> str:
         lines.append(f'    {names[norm]} & {bal} & {n:,} & {fmt(f1)} & {fmt(au)} \\\\')
     return _si_table('tab:e0-protocol',
                      'Sundial frozen linear probe (E0) on the E1 splits and P-arrival windows under two '
-                     'normalizations and two test-set class balances. Balanced uses the historical E0 '
+                     'normalizations and two test-set class balances. Balanced uses the E0 survey\'s '
                      'class-balanced validation/test sets; natural keeps the 8.5\\% explosion prevalence used '
                      'in E1--E3. Mean $\\pm$ sample SD over three splits.',
                      '@{}llrcc@{}', 'Normalization & Test balance & $n$ test & Macro-F1 & AUROC',
@@ -787,9 +824,9 @@ def si_per_class() -> str:
 
 def si_confusion() -> str:
     data = json.loads((REV / 'analysis' / 'confusion_matrices.json').read_text())
-    names = {'concat_matched': 'Pooled + MLP', 'seis3c': '\\method', 'xresnet_sup': 'XResNet1D',
-             'concat_matched_robust': 'Pooled-Robust', 'seis3c_robust': '\\method-Robust',
-             'token_concat_matched': 'Token + MLP', 'token_concat_matched_robust': 'Token-Robust'}
+    names = {'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method', 'xresnet_sup': 'XResNet1D',
+             'concat_matched_robust': 'Pooled-Matched-Robust', 'seis3c_robust': '\\method-Robust',
+             'token_concat_matched': 'Token concat + MLP', 'token_concat_matched_robust': 'Token-Matched-Robust'}
     lines = []
     for r in data:
         if r['task'] != 'event_type':
@@ -808,9 +845,9 @@ def si_confusion() -> str:
 def si_strata() -> str:
     frame = pd.read_csv(REV / 'analysis' / 'natural_missing_strata.csv')
     frame = frame[~frame['experiment'].str.contains('natural-mask')]
-    names = {'concat': '3C concat (linear)', 'concat_matched': 'Pooled + MLP', 'seis3c': '\\method',
-             'token_concat_matched': 'Token + MLP', 'concat_matched_robust': 'Pooled-Robust',
-             'seis3c_robust': '\\method-Robust', 'token_concat_matched_robust': 'Token-Robust'}
+    names = {'concat': '3C concat (linear)', 'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method',
+             'token_concat_matched': 'Token concat + MLP', 'concat_matched_robust': 'Pooled-Matched-Robust',
+             'seis3c_robust': '\\method-Robust', 'token_concat_matched_robust': 'Token-Matched-Robust'}
     lines = []
     for (exp, m), g in frame.groupby(['experiment', 'method'], sort=False):
         stage, backbone = exp.split()[0], exp.split()[1]
@@ -847,8 +884,8 @@ def si_natmask() -> str:
                     cells += [fmt(split_values(orig, m, k), 4), fmt(split_values(nat, m, k), 4)]
                 if split_values(nat, m, 'f1') is None:
                     continue
-                label = {'concat_matched': 'Pooled + MLP', 'seis3c': '\\method',
-                         'concat_matched_robust': 'Pooled-Robust', 'seis3c_robust': '\\method-Robust'}[m]
+                label = {'concat_matched': 'Pooled concat + MLP', 'seis3c': '\\method',
+                         'concat_matched_robust': 'Pooled-Matched-Robust', 'seis3c_robust': '\\method-Robust'}[m]
                 lines.append(f'    {stage} & {NAME[b]} & {label} & ' + ' & '.join(cells) + ' \\\\')
     return _si_table('tab:natmask',
                      'Re-scoring stored checkpoints with a data-derived observation mask: raw components '
@@ -860,6 +897,30 @@ def si_natmask() -> str:
                      '\\multicolumn{2}{c}{Robust Avg.} & \\multicolumn{2}{c}{Worst} \\\\\n'
                      '    & & & As trained & Data mask & As trained & Data mask & As trained & Data mask',
                      '\n'.join(lines))
+
+def si_e2_all_records() -> str:
+    lines = []
+    for b in ('sundial', 'chronos2', 'mantis_v2'):
+        roots = [RES / 'SEIS-E2' / 'pnw' / 'event_type' / SUB[b], REV / 'E2-token-concat' / 'event_type' / b,
+                 REV / 'E2-train-seeds' / 'event_type' / b]
+        for m, label in (('concat_matched_robust', 'Pooled-Matched-Robust'),
+                         ('token_concat_matched_robust', 'Token-Matched-Robust'),
+                         ('seis3c_robust', '\\method-Robust')):
+            dz = [v for split in SPLITS for v in runs(roots, m, split, 'drop_z').values()]
+            fails = f'{sum(v < FAILURE_F1 for v in dz)}/{len(dz)}'
+            cells = [fmt(split_values(roots, m, k, seeds=True), 4) for k in ('robust', 'worst', 'drop_z', 'c:drop_z')]
+            lines.append(f'    {NAME[b]} & {label} & ' + ' & '.join(cells) + f' & {fails} \\\\')
+    return _si_table('tab:e2-all-records',
+                     'E2 robust-trained designs scored on all test records, including the naturally vertical-only '
+                     'records (27\\%), compared with Miss.-Z on complete three-component records (last score column). '
+                     'For a vertical-only record the Miss.-Z view is an all-zero input, which a trained model assigns '
+                     'to a constant class. In the runs counted as failures (all-record Miss.-Z Macro-F1 below '
+                     f'{FAILURE_F1}), every such record was predicted as an explosion, whereas on complete records the '
+                     'same runs scored 0.71--0.88, except one Mantis-v2 pooled-concatenation run (0.59). Mean $\\pm$ sample SD over splits of the mean over training runs.',
+                     '@{}llccccc@{}',
+                     'Backbone & Method & Robust Avg. & Worst & Miss.-Z (all) & Miss.-Z (complete) & Failures',
+                     '\n'.join(lines))
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -879,6 +940,7 @@ def main() -> None:
         'si_confusion.tex': si_confusion(),
         'si_strata.tex': si_strata(),
         'si_natmask.tex': si_natmask(),
+        'si_e2_all_records.tex': si_e2_all_records(),
     }
     header = '% Generated by scripts/build_revision_tables.py from stored results. Do not edit by hand.\n'
     for name, text in outputs.items():

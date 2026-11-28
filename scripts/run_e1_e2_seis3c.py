@@ -75,6 +75,12 @@ METHODS = {
         'training_mode': 'clean',
         'lambda_js': 0.0,
     },
+    'token_z_only_matched': {
+        'architecture': 'token_concat_matched',
+        'training_mode': 'clean',
+        'lambda_js': 0.0,
+        'components': (0,),
+    },
     'token_concat_matched_robust': {
         'architecture': 'token_concat_matched',
         'training_mode': 'robust',
@@ -292,6 +298,7 @@ def _build_model(args, method: str, num_classes: int):
             target_trainable_params=seis3c_trainable_params(),
             adapter_dim=args.adapter_dim,
             dropout=args.dropout,
+            components=method_config.get('components', (0, 1, 2)),
         )
     if architecture == 'concat':
         return ThreeComponentTSFMWrapper(base, num_classes=num_classes)

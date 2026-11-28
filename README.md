@@ -22,10 +22,13 @@ trainable capacity:
   with component-identity and observation-mask embeddings and pooled with
   mask-aware gates (`Seis3CAdapter`).
 
-The main finding is that keeping per-component temporal tokens through a
-nonlinear head is the key design choice; explicit cross-component fusion adds
-little beyond token-level concatenation except for coarse-token backbones and
-held-out stations. See the article for details.
+The main finding is that keeping the temporal tokens through a nonlinear head
+before pooling is the key design choice; explicit cross-component fusion adds
+nothing beyond token-level concatenation for Sundial and Chronos-2 and helps
+only the coarse-token Mantis-v2 backbone on clean records, and robustness to
+missing components comes from channel-mask training. A Z-only token-level
+control (`token_z_only_matched`) separates the effect of temporal tokens from
+that of combining components. See the article for details.
 
 ![Seis3C architecture](docs/images/seis3c_architecture.png)
 
@@ -47,7 +50,10 @@ held-out stations. See the article for details.
   robustness (E2); `scripts/run_e3_cross_dataset.py`: PNW/STEAD transfer (E3)
 - `scripts/run_metadata_floor.py`: metadata-only classifiers (shortcut floor)
 - `scripts/analyze_*.py`, `scripts/build_revision_tables.py`: statistics,
-  stratified analyses, and generation of every manuscript table from results
+  stratified analyses, and generation of every manuscript table from results;
+  `scripts/analyze_e2_complete_records.py` re-scores E1/E2 predictions on
+  complete three-component records (E2 tables use these scores, because the
+  missing-Z view of a vertical-only record is an all-zero input)
 - `scripts/run_revision_queue*.sh`: the revision experiment queue
 - `splits/`: split-unit assignments for every PNW protocol and seed
 - `tests/`: unit and protocol tests (synthetic inputs, no downloads)
